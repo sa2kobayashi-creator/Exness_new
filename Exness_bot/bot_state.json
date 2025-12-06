@@ -1,0 +1,69 @@
+{
+  "config": {
+    "asset": "EURUSD",
+    "trade_duration": 1,
+    "initial_investment": 33.333333333333336,
+    "account_balance": 1000.0,
+    "leverage": 30.0,
+    "max_investment": null,
+    "risk_management": {
+      "max_loss_per_day": 50,
+      "max_loss_percentage": 10,
+      "stop_loss_percentage": 2.0,
+      "take_profit_percentage": 3.0,
+      "max_consecutive_losses": 10,
+      "loss_cooldown_minutes": 3
+    },
+    "prediction": {
+      "prediction_minutes": 5.0,
+      "indicators": [
+        "SMA",
+        "RSI",
+        "MACD",
+        "BB"
+      ],
+      "sma_periods": [
+        5,
+        10,
+        20
+      ],
+      "rsi_period": 14,
+      "macd_fast": 12,
+      "macd_slow": 26,
+      "macd_signal": 9,
+      "bb_period": 20,
+      "bb_std": 2
+    },
+    "trading_logic": {
+      "min_confidence": 0.6,
+      "trade_interval": 30,
+      "max_positions": 1
+    },
+    "data_source": "exness",
+    "simulation_volatility": 3.0,
+    "exness": {
+      "login": 270533795,
+      "password": "UZ433byci2WQ/A+",
+      "server": "Exness-MT5Trial17",
+      "path": "C:\\Program Files\\MetaTrader 5\\terminal64.exe",
+      "account_type": "forex",
+      "max_candles": 500,
+      "instrument_map": {
+        "EURUSD": "EURUSD",
+        "GBPUSD": "GBPUSD",
+        "USDJPY": "USDJPY",
+        "AUDUSD": "AUDUSD",
+        "USDCHF": "USDCHF",
+        "USDCAD": "USDCAD",
+        "NZDUSD": "NZDUSD",
+        "BTCUSD": "BTCUSD",
+        "ETHUSD": "ETHUSD"
+      }
+    },
+    "lot_size": 0.01
+  },
+  "is_running": false,
+  "timestamp": "2025-12-06T16:21:45.268331",
+  "active_positions": [],
+  "trade_history": []
+}
