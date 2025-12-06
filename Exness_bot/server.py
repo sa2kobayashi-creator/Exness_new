@@ -40,6 +40,106 @@ logger = logging.getLogger(__name__)
 STATE_FILE = Path(__file__).parent / "bot_state.json"
 
 
+class StreamlitLogHandler(logging.Handler):
+    """Streamlit用のカスタムログハンドラー - ログをセッション状態に保存"""
+    
+    def __init__(self, session_state_key='logs', max_logs=500):
+        super().__init__()
+        self.session_state_key = session_state_key
+        self.max_logs = max_logs
+        self._logs_buffer = []  # セッション状態が利用できない場合のバッファ
+    
+    def emit(self, record):
+        """ログレコードを処理してセッション状態に保存"""
+        try:
+            # ログメッセージをフォーマット
+            log_entry = self.format(record)
+            
+            # ログレベルに応じた絵文字を追加
+            level = record.levelname
+            if level == 'ERROR':
+                log_entry = f"🔴 {log_entry}"
+            elif level == 'WARNING':
+                log_entry = f"⚠️ {log_entry}"
+            elif level == 'INFO':
+                log_entry = f"ℹ️ {log_entry}"
+            else:
+                log_entry = f"📝 {log_entry}"
+            
+            # セッション状態にログを追加（可能な場合）
+            # バックグラウンドスレッドからはアクセスできないため、エラーを無視
+            # get_script_run_ctx()を呼び出すと警告が出力されるため、直接session_stateにアクセスを試みる
+            try:
+                # streamlitがインポート可能かどうかを確認
+                try:
+                    import streamlit as st
+                except ImportError:
+                    # streamlitがインポートできない場合はバッファに保存
+                    self._logs_buffer.append(log_entry)
+                    if len(self._logs_buffer) > 100:
+                        self._logs_buffer = self._logs_buffer[-100:]
+                    return
+                
+                # get_script_run_ctx()を呼び出さずに、直接session_stateにアクセスを試みる
+                # エラーが発生した場合はバッファに保存
+                try:
+                    # session_stateにアクセスを試みる（コンテキストがない場合はRuntimeErrorが発生）
+                    if hasattr(st, 'session_state') and st.session_state is not None:
+                        if self.session_state_key not in st.session_state:
+                            st.session_state[self.session_state_key] = []
+                        
+                        # バッファに溜まっているログを先に追加
+                        if self._logs_buffer:
+                            st.session_state[self.session_state_key].extend(self._logs_buffer)
+                            self._logs_buffer.clear()
+                        
+                        # ログを追加
+                        st.session_state[self.session_state_key].append(log_entry)
+                        
+                        # 最大数を超えた場合、古いログを削除
+                        if len(st.session_state[self.session_state_key]) > self.max_logs:
+                            st.session_state[self.session_state_key] = st.session_state[self.session_state_key][-self.max_logs:]
+                        return  # 成功した場合はここで終了
+                except (RuntimeError, AttributeError):
+                    # session_stateへのアクセスに失敗した場合（コンテキストがない場合）、バッファに保存
+                    pass
+                
+                # アクセスに失敗した場合、バッファに保存
+                self._logs_buffer.append(log_entry)
+                if len(self._logs_buffer) > 100:
+                    self._logs_buffer = self._logs_buffer[-100:]
+            except Exception:
+                # すべてのエラーをキャッチしてバッファに保存
+                self._logs_buffer.append(log_entry)
+                if len(self._logs_buffer) > 100:
+                    self._logs_buffer = self._logs_buffer[-100:]
+        except Exception:
+            pass  # エラーが発生しても処理を続行
+
+
+def _setup_log_handler():
+    """ログハンドラーをセットアップ"""
+    if 'log_handler_setup' not in st.session_state:
+        # カスタムログハンドラーを作成
+        log_handler = StreamlitLogHandler(session_state_key='logs', max_logs=500)
+        log_handler.setFormatter(
+            logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+        )
+        
+        # ルートロガーに追加
+        root_logger = logging.getLogger()
+        # 既存のStreamlitLogHandlerをチェック（重複追加を防ぐ）
+        handler_exists = any(
+            isinstance(h, StreamlitLogHandler) and h.session_state_key == 'logs' 
+            for h in root_logger.handlers
+        )
+        if not handler_exists:
+            root_logger.addHandler(log_handler)
+            root_logger.setLevel(logging.INFO)
+        
+        st.session_state.log_handler_setup = True
+
+
 def _load_bot_state():
     """状態ファイルを読み込む（タイムアウト対策）"""
     if not STATE_FILE.exists():
@@ -85,6 +185,8 @@ def _serialize_positions(positions):
             "type": pos["type"],
             "entry_price": pos["entry_price"],
             "investment": pos["investment"],
+            "lot_size": pos.get("lot_size", 0.01),  # ロット数を保存
+            "position_size": pos.get("position_size", 0.0),  # ポジションサイズも保存
             "entry_time": pos["entry_time"].isoformat() if isinstance(pos["entry_time"], datetime) else pos["entry_time"],
             "duration": pos["duration"],
             "confidence": pos.get("confidence", 0.0),
@@ -171,10 +273,22 @@ def _restore_bot_state(bot, state: dict):  # 型ヒントを削除（遅延イ�
 
     active_positions = []
     for pos in state.get("active_positions", []):
+        # ロット数が保存されていない場合、現在の設定から取得（後方互換性）
+        lot_size = pos.get("lot_size")
+        if lot_size is None:
+            # 保存されていない場合は、現在の設定から取得
+            try:
+                lot_size = st.session_state.config.get('lot_size', 0.01)
+            except (RuntimeError, AttributeError):
+                # Streamlitコンテキスト外の場合はデフォルト値を使用
+                lot_size = 0.01
+        
         active_positions.append({
             **pos,
             "entry_time": _parse_datetime(pos.get("entry_time")) or datetime.now(),
-            "margin": pos.get("margin", 0.0)
+            "margin": pos.get("margin", 0.0),
+            "lot_size": float(lot_size),  # ロット数を明示的に設定
+            "position_size": pos.get("position_size", 0.0)  # ポジションサイズも復元
         })
     bot.active_positions = active_positions
 
@@ -325,15 +439,28 @@ def _persist_current_state(bot_snapshot: Optional[dict] = None):
         }
         if bot_snapshot is not None:
             state.update(bot_snapshot)
-        state["daily_stats"] = previous.get("daily_stats", {})
-        state["risk_manager"] = previous.get("risk_manager", {})
+        # bot_snapshotに含まれていない場合は空の辞書を使用
+        if "daily_stats" not in state:
+            state["daily_stats"] = {}
+        if "risk_manager" not in state:
+            state["risk_manager"] = {}
+        if "active_positions" not in state:
+            state["active_positions"] = []
+        if "trade_history" not in state:
+            state["trade_history"] = []
 
     _save_bot_state(state)
-    st.session_state.persisted_state = state
-    history_length = len(state.get("trade_history", []))
-    st.session_state.current_history_length = history_length
-    if st.session_state.get("history_downloaded_count", 0) != history_length:
-        st.session_state.history_downloaded = False
+    
+    # メインスレッドからのみsession_stateを更新
+    try:
+        st.session_state.persisted_state = state
+        history_length = len(state.get("trade_history", []))
+        st.session_state.current_history_length = history_length
+        if st.session_state.get("history_downloaded_count", 0) != history_length:
+            st.session_state.history_downloaded = False
+    except (RuntimeError, AttributeError):
+        # バックグラウンドスレッドから呼び出された場合、session_stateにアクセスしない
+        pass
 
 
 def _run_bot_thread(bot):  # 型ヒントを削除（遅延インポートのため）
@@ -395,6 +522,44 @@ def main():
     st.title("📈 EXNESS自動取引")
     st.markdown("---")
     
+    # ログハンドラーをセットアップ
+    _setup_log_handler()
+    
+    # 最新のwarning/errorメッセージを表示
+    if 'logs' in st.session_state and st.session_state.logs:
+        import re
+        # 最新50件のログからwarningとerrorを取得
+        recent_logs = list(reversed(st.session_state.logs[-50:]))
+        recent_errors = [log for log in recent_logs if "🔴" in log]
+        recent_warnings = [log for log in recent_logs if "⚠️" in log]
+        
+        # エラーメッセージを表示（最新1件）
+        if recent_errors:
+            latest_error = recent_errors[0]
+            # 絵文字とタイムスタンプを除いたメッセージを抽出
+            error_text = latest_error.replace("🔴", "").strip()
+            # タイムスタンプを削除
+            error_text = re.sub(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[.,]\d{3} - [^-]+ - ERROR - ', '', error_text)
+            if error_text:
+                st.error(f"🔴 {error_text}")
+        
+        # Warningメッセージを表示（最新3件まで、エラーがない場合のみ）
+        if recent_warnings and not recent_errors:
+            # 最新3件のwarningを表示
+            for warning in recent_warnings[:3]:
+                warning_text = warning.replace("⚠️", "").strip()
+                # タイムスタンプを削除
+                warning_text = re.sub(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[.,]\d{3} - [^-]+ - WARNING - ', '', warning_text)
+                if warning_text:
+                    st.warning(f"⚠️ {warning_text}")
+        elif recent_warnings:
+            # エラーがある場合でも、最新1件のwarningを表示
+            latest_warning = recent_warnings[0]
+            warning_text = latest_warning.replace("⚠️", "").strip()
+            warning_text = re.sub(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[.,]\d{3} - [^-]+ - WARNING - ', '', warning_text)
+            if warning_text:
+                st.warning(f"⚠️ {warning_text}")
+    
     # セッション状態の初期化（最小限）- UI表示後に実行
     if 'bot' not in st.session_state:
         # 遅延インポート（タイムアウト対策）
@@ -406,6 +571,9 @@ def main():
         st.session_state.config = copy.deepcopy(TRADING_CONFIG)
         st.session_state.persisted_state = {}
         st.session_state.state_loaded = False
+        # ログリストを初期化
+        if 'logs' not in st.session_state:
+            st.session_state.logs = []
     
     # 初期化処理を遅延読み込み（UI表示後に実行）
     if 'state_loaded' not in st.session_state or not st.session_state.state_loaded:
@@ -768,6 +936,18 @@ def main():
                    f"- 低変動: 0.5 - 1.0")
         
         # 設定を更新
+        config_changed = False
+        if st.session_state.config.get('asset') != asset:
+            config_changed = True
+        if st.session_state.config.get('trade_duration') != trade_duration:
+            config_changed = True
+        if st.session_state.config.get('lot_size') != lot_size_input:
+            config_changed = True
+        if st.session_state.config.get('account_balance') != float(account_balance):
+            config_changed = True
+        if st.session_state.config.get('leverage') != float(leverage):
+            config_changed = True
+        
         st.session_state.config['asset'] = asset
         st.session_state.config['trade_duration'] = trade_duration
         st.session_state.config['initial_investment'] = initial_investment
@@ -777,15 +957,29 @@ def main():
         # simulation_volatilityは既に上で設定済み（simulationの場合のみ）
         if 'risk_management' not in st.session_state.config:
             st.session_state.config['risk_management'] = {}
+        if st.session_state.config['risk_management'].get('max_loss_per_day') != max_loss_per_day:
+            config_changed = True
+        if st.session_state.config['risk_management'].get('stop_loss_percentage') != stop_loss:
+            config_changed = True
+        if st.session_state.config['risk_management'].get('take_profit_percentage') != take_profit:
+            config_changed = True
         st.session_state.config['risk_management']['max_loss_per_day'] = max_loss_per_day
         st.session_state.config['risk_management']['stop_loss_percentage'] = stop_loss
         st.session_state.config['risk_management']['take_profit_percentage'] = take_profit
         if 'trading_logic' not in st.session_state.config:
             st.session_state.config['trading_logic'] = {}
+        if st.session_state.config['trading_logic'].get('min_confidence') != min_confidence:
+            config_changed = True
         st.session_state.config['trading_logic']['min_confidence'] = min_confidence
         if 'prediction' not in st.session_state.config:
             st.session_state.config['prediction'] = {}
+        if st.session_state.config['prediction'].get('prediction_minutes') != prediction_minutes:
+            config_changed = True
         st.session_state.config['prediction']['prediction_minutes'] = prediction_minutes
+        
+        # 設定が変更された場合は自動保存
+        if config_changed:
+            _persist_current_state()
         
         st.markdown("---")
         
@@ -793,6 +987,9 @@ def main():
         st.subheader("ボット制御")
         if st.button("▶️ ボット開始", disabled=st.session_state.is_running):
             if not st.session_state.is_running:
+                # 遅延インポート（タイムアウト対策）
+                from Exness_bot.config import LOG_CONFIG
+                from Exness_bot.trading_bot import TradingBot
                 bot_config = {
                     'TRADING_CONFIG': copy.deepcopy(st.session_state.config),
                     'LOG_CONFIG': LOG_CONFIG
@@ -880,7 +1077,7 @@ def main():
     st.markdown("---")
     
     # タブ
-    tab1, tab2, tab3, tab4 = st.tabs(["📊 ダッシュボード", "📈 価格分析", "📋 取引履歴", "⚙️ 詳細設定"])
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(["📊 ダッシュボード", "📈 価格分析", "📋 取引履歴", "📝 ログ", "⚙️ 詳細設定"])
     
     with tab1:
         st.subheader("取引統計")
@@ -956,6 +1153,7 @@ def main():
             # アクティブなポジション
             if st.session_state.bot.active_positions:
                 st.subheader("アクティブなポジション")
+                st.info("💡 **注意**: 既存のポジションのロット数は変更されません。新しいポジションは現在の設定値（ロット数）で作成されます。")
                 positions_data = []
                 for pos in st.session_state.bot.active_positions:
                     lot_size = pos.get('lot_size', 0.01)
@@ -1184,6 +1382,48 @@ def main():
             st.info("取引履歴がありません")
     
     with tab4:
+        st.subheader("ログ")
+        
+        # ログの表示
+        if 'logs' in st.session_state and st.session_state.logs:
+            # ログを逆順で表示（最新が上）
+            logs_to_display = list(reversed(st.session_state.logs[-200:]))  # 最新200件を表示
+            
+            # ログ表示エリア
+            log_text = "\n".join(logs_to_display)
+            st.text_area(
+                "ログ出力",
+                value=log_text,
+                height=500,
+                disabled=True,
+                key="log_display"
+            )
+            
+            # ログ操作ボタン
+            col1, col2 = st.columns(2)
+            with col1:
+                if st.button("🔄 ログを更新"):
+                    st.rerun()
+            with col2:
+                if st.button("🗑️ ログをクリア"):
+                    st.session_state.logs = []
+                    st.success("ログをクリアしました")
+                    st.rerun()
+            
+            # ログ統計
+            if st.session_state.logs:
+                error_count = sum(1 for log in st.session_state.logs if "🔴" in log)
+                warning_count = sum(1 for log in st.session_state.logs if "⚠️" in log)
+                info_count = sum(1 for log in st.session_state.logs if "ℹ️" in log)
+                
+                st.caption(f"総ログ数: {len(st.session_state.logs)} | "
+                          f"エラー: {error_count} | "
+                          f"警告: {warning_count} | "
+                          f"情報: {info_count}")
+        else:
+            st.info("ログがまだありません。ボットを開始するとログが表示されます。")
+    
+    with tab5:
         st.subheader("詳細設定")
         
         # リスク管理設定
@@ -1204,6 +1444,7 @@ def main():
             st.json(st.session_state.config)
         
         if st.button("設定をリセット"):
+            from Exness_bot.config import TRADING_CONFIG
             st.session_state.config = copy.deepcopy(TRADING_CONFIG)
             st.success("設定をリセットしました")
             st.rerun()

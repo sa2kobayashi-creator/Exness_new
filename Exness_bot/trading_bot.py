@@ -540,12 +540,28 @@ class TradingBot:
                 self.trading_config['account_balance'] = new_balance
                 
                 # Streamlitのsession_stateも更新（UIに反映するため）
+                # バックグラウンドスレッドからはアクセスできないため、エラーを無視
+                # get_script_run_ctx()を呼び出すと警告が出力されるため、直接session_stateにアクセスを試みる
                 try:
-                    import streamlit as st
-                    if 'config' in st.session_state:
-                        st.session_state.config['account_balance'] = new_balance
+                    # streamlitがインポート可能かどうかを確認
+                    try:
+                        import streamlit as st
+                    except ImportError:
+                        # streamlitがインポートできない場合はスキップ
+                        return
+                    
+                    # get_script_run_ctx()を呼び出さずに、直接session_stateにアクセスを試みる
+                    # エラーが発生した場合はスキップ
+                    try:
+                        # session_stateにアクセスを試みる（コンテキストがない場合はRuntimeErrorが発生）
+                        if hasattr(st, 'session_state') and st.session_state is not None:
+                            if 'config' in st.session_state:
+                                st.session_state.config['account_balance'] = new_balance
+                    except (RuntimeError, AttributeError):
+                        # session_stateへのアクセスに失敗した場合（コンテキストがない場合）、スキップ
+                        pass
                 except Exception:
-                    # Streamlitコンテキスト外で実行される場合があるため、エラーは無視
+                    # すべてのエラーをキャッチしてスキップ
                     pass
                 
                 if abs(new_balance - old_balance) > 0.01:  # 0.01ドル以上の変化がある場合
@@ -711,6 +727,8 @@ class TradingBot:
                 tp = entry_price * (1 - take_profit_pct / 100)
             
             # EXNESSに注文を送信
+            logger.debug(f"EXNESS注文送信パラメータ: symbol={asset}, order_type={order_type}, volume={volume:.2f}, "
+                        f"entry_price={entry_price:.5f}, sl={sl:.5f}, tp={tp:.5f}")
             result = self.price_fetcher.exness_connector.place_order(
                 symbol=asset,
                 order_type=order_type,
@@ -726,7 +744,14 @@ class TradingBot:
                            f"(ticket={result['ticket']}, SL={sl:.5f}, TP={tp:.5f})")
                 return result['ticket']
             else:
-                logger.error(f"EXNESS注文の送信に失敗しました: {asset} {order_type}")
+                # より詳細なエラー情報を取得
+                connector = self.price_fetcher.exness_connector
+                if not connector.is_configured:
+                    logger.error(f"EXNESS接続が設定されていません: {asset} {order_type}")
+                elif not connector.is_connected:
+                    logger.error(f"EXNESSに接続されていません: {asset} {order_type}")
+                else:
+                    logger.error(f"EXNESS注文の送信に失敗しました: {asset} {order_type} (volume={volume:.2f})")
                 return None
                 
         except Exception as exc:

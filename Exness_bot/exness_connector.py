@@ -780,12 +780,57 @@ class EXNESSConnector:
             result = mt5.order_send(request)
             
             if result is None:
-                error_code = mt5.last_error()
-                logger.error(f"❌ EXNESS注文送信エラー: {error_code}")
+                error_info = mt5.last_error()
+                if isinstance(error_info, tuple):
+                    error_code = error_info[0]
+                    error_description = error_info[1]
+                else:
+                    error_code = error_info
+                    error_description = str(error_code)
+                logger.error(f"❌ EXNESS注文送信エラー: エラーコード={error_code}, 説明={error_description}")
+                logger.error(f"   注文パラメータ: symbol={mt5_symbol}, order_type={order_type}, volume={volume}, price={price:.5f if price else 'None'}")
                 return None
             
             if result.retcode != mt5.TRADE_RETCODE_DONE:
-                logger.error(f"❌ EXNESS注文が拒否されました: {result.retcode} - {result.comment}")
+                # MT5のリターンコードの説明を取得
+                retcode_descriptions = {
+                    10004: "TRADE_RETCODE_REQUOTE - 再見積もり",
+                    10006: "TRADE_RETCODE_REJECT - 注文が拒否されました",
+                    10007: "TRADE_RETCODE_CANCEL - 注文がキャンセルされました",
+                    10008: "TRADE_RETCODE_PLACED - 注文が配置されました",
+                    10009: "TRADE_RETCODE_DONE - 注文が実行されました",
+                    10010: "TRADE_RETCODE_DONE_PARTIAL - 部分的な注文が実行されました",
+                    10011: "TRADE_RETCODE_ERROR - 一般的なエラー",
+                    10012: "TRADE_RETCODE_TIMEOUT - タイムアウト",
+                    10013: "TRADE_RETCODE_INVALID - 無効なリクエスト",
+                    10014: "TRADE_RETCODE_INVALID_VOLUME - 無効なボリューム",
+                    10015: "TRADE_RETCODE_INVALID_PRICE - 無効な価格",
+                    10016: "TRADE_RETCODE_INVALID_STOPS - 無効なストップロス/テイクプロフィット",
+                    10017: "TRADE_RETCODE_TRADE_DISABLED - 取引が無効",
+                    10018: "TRADE_RETCODE_MARKET_CLOSED - 市場が閉鎖",
+                    10019: "TRADE_RETCODE_NO_MONEY - 資金不足",
+                    10020: "TRADE_RETCODE_PRICE_CHANGED - 価格が変更されました",
+                    10021: "TRADE_RETCODE_PRICE_OFF - 価格がオフ",
+                    10022: "TRADE_RETCODE_INVALID_EXPIRATION - 無効な有効期限",
+                    10023: "TRADE_RETCODE_ORDER_CHANGED - 注文が変更されました",
+                    10024: "TRADE_RETCODE_TOO_MANY_REQUESTS - リクエストが多すぎます",
+                    10025: "TRADE_RETCODE_NO_CHANGES - 変更なし",
+                    10026: "TRADE_RETCODE_SERVER_DISABLES_AT - サーバーが自動取引を無効化",
+                    10027: "TRADE_RETCODE_CLIENT_DISABLES_AT - クライアントが自動取引を無効化",
+                    10028: "TRADE_RETCODE_LOCKED - ロックされています",
+                    10029: "TRADE_RETCODE_FROZEN - 凍結されています",
+                    10030: "TRADE_RETCODE_INVALID_FILL - 無効なフィル",
+                    10031: "TRADE_RETCODE_CONNECTION - 接続エラー",
+                    10032: "TRADE_RETCODE_ONLY_REAL - リアルアカウントのみ",
+                    10033: "TRADE_RETCODE_LIMIT_ORDERS - 注文制限",
+                    10034: "TRADE_RETCODE_LIMIT_VOLUME - ボリューム制限",
+                    10035: "TRADE_RETCODE_INVALID_ORDER - 無効な注文",
+                    10036: "TRADE_RETCODE_POSITION_CLOSED - ポジションがクローズされました",
+                }
+                retcode_desc = retcode_descriptions.get(result.retcode, f"不明なエラーコード ({result.retcode})")
+                logger.error(f"❌ EXNESS注文が拒否されました: {result.retcode} ({retcode_desc}) - {result.comment}")
+                logger.error(f"   注文パラメータ: symbol={mt5_symbol}, order_type={order_type}, volume={volume}, price={price:.5f if price else 'None'}")
+                logger.error(f"   リクエスト詳細: {request}")
                 return None
             
             # SL/TPの表示用文字列を準備
