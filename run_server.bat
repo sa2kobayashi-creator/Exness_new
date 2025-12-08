@@ -86,7 +86,8 @@ echo ========================================
 echo.
 
 REM サーバーを別ウィンドウで起動（ログを表示）
-start "EXNESS Bot Server - Port %PORT%" cmd /k "cd /d %CD% && .venv\Scripts\python.exe -m streamlit run Exness_bot\server.py --server.port %PORT% --server.headless true --server.runOnSave false"
+REM --logger.level=error オプションでScriptRunContext警告を抑制
+start "EXNESS Bot Server - Port %PORT%" cmd /k "cd /d %CD% && .venv\Scripts\python.exe -m streamlit run Exness_bot\server.py --server.port %PORT% --server.headless true --server.runOnSave false --logger.level=error"
 
 REM サーバーが起動するまで待機
 echo サーバーの起動を待機中（最大5分）...

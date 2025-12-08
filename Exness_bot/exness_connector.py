@@ -97,6 +97,11 @@ class EXNESSConnector:
         """必要な依存と認証情報が揃っているか"""
         return bool(self.login and self.password) and mt5 is not None
 
+    @property
+    def is_connected(self) -> bool:
+        """EXNESS MT5に接続されているか"""
+        return self._is_connected
+
     def _ensure_connection(self):
         if not self.is_configured:
             missing = []
@@ -776,7 +781,8 @@ class EXNESSConnector:
                 request["tp"] = tp
             
             # 注文を送信
-            logger.debug(f"EXNESS注文リクエスト送信: {order_type} {volume}ロット @ {price:.5f} (symbol={mt5_symbol})")
+            price_debug = f"{price:.5f}" if price is not None else "None"
+            logger.debug(f"EXNESS注文リクエスト送信: {order_type} {volume}ロット @ {price_debug} (symbol={mt5_symbol})")
             result = mt5.order_send(request)
             
             if result is None:
@@ -788,7 +794,8 @@ class EXNESSConnector:
                     error_code = error_info
                     error_description = str(error_code)
                 logger.error(f"❌ EXNESS注文送信エラー: エラーコード={error_code}, 説明={error_description}")
-                logger.error(f"   注文パラメータ: symbol={mt5_symbol}, order_type={order_type}, volume={volume}, price={price:.5f if price else 'None'}")
+                price_str = f"{price:.5f}" if price else "None"
+                logger.error(f"   注文パラメータ: symbol={mt5_symbol}, order_type={order_type}, volume={volume}, price={price_str}")
                 return None
             
             if result.retcode != mt5.TRADE_RETCODE_DONE:
@@ -829,14 +836,16 @@ class EXNESSConnector:
                 }
                 retcode_desc = retcode_descriptions.get(result.retcode, f"不明なエラーコード ({result.retcode})")
                 logger.error(f"❌ EXNESS注文が拒否されました: {result.retcode} ({retcode_desc}) - {result.comment}")
-                logger.error(f"   注文パラメータ: symbol={mt5_symbol}, order_type={order_type}, volume={volume}, price={price:.5f if price else 'None'}")
+                price_str = f"{price:.5f}" if price else "None"
+                logger.error(f"   注文パラメータ: symbol={mt5_symbol}, order_type={order_type}, volume={volume}, price={price_str}")
                 logger.error(f"   リクエスト詳細: {request}")
                 return None
             
             # SL/TPの表示用文字列を準備
             sl_str = f"{sl:.5f}" if sl else "0"
             tp_str = f"{tp:.5f}" if tp else "0"
-            logger.info(f"✅ EXNESS注文が実行されました: {order_type} {volume}ロット @ {price:.5f} "
+            price_info = f"{price:.5f}" if price is not None else "None"
+            logger.info(f"✅ EXNESS注文が実行されました: {order_type} {volume}ロット @ {price_info} "
                        f"(ticket={result.order}, volume={result.volume}, price={result.price}, "
                        f"SL={sl_str}, TP={tp_str})")
             

@@ -46,15 +46,45 @@ run_server.bat 8502
 
 ## 設定
 
-環境変数でEXNESSの認証情報を設定できます:
+### EXNESS認証情報の設定
+
+EXNESSの認証情報は`.env`ファイルで設定できます（推奨方法）。
+
+#### 方法1: セットアップスクリプトを使用（推奨）
 
 ```bash
-set EXNESS_LOGIN=あなたのアカウント番号
-set EXNESS_PASSWORD=あなたのパスワード
-set EXNESS_SERVER=Exness-Demo
+setup_env.bat
+```
+
+スクリプトを実行すると、対話形式で認証情報を入力できます。
+
+#### 方法2: 手動で.envファイルを作成
+
+1. `env.example`ファイルをコピーして`.env`ファイルを作成:
+   ```bash
+   copy env.example .env
+   ```
+
+2. `.env`ファイルを開いて、実際の認証情報を入力:
+   ```env
+   EXNESS_LOGIN=あなたのアカウント番号
+   EXNESS_PASSWORD=あなたのパスワード
+   EXNESS_SERVER=Exness-Demo
+   EXNESS_ACCOUNT_TYPE=forex
+   ```
+
+#### 方法3: 環境変数を直接設定
+
+PowerShellで環境変数を設定:
+```powershell
+$env:EXNESS_LOGIN="あなたのアカウント番号"
+$env:EXNESS_PASSWORD="あなたのパスワード"
+$env:EXNESS_SERVER="Exness-Demo"
 ```
 
 または、Streamlit UIの設定画面から入力することもできます。
+
+**注意**: `.env`ファイルには機密情報が含まれます。このファイルをGitにコミットしないでください（`.gitignore`に含まれています）。
 
 ## 使用方法
 

@@ -87,7 +87,20 @@ class TradingBot:
         try:
             while self.is_running:
                 self._trading_loop()
-                time.sleep(self.trading_config.get('trading_logic', {}).get('trade_interval', 60))
+                # 取引時間に応じてチェック間隔を調整
+                # 取引時間が1分以下の場合は、より頻繁にチェック（5秒ごと）
+                # 取引時間が1分より長い場合は、デフォルトの60秒
+                trade_duration = self.trading_config.get('trade_duration', 1)
+                if trade_duration <= 1:
+                    # 1分以下の場合、5秒ごとにチェック（より頻繁にチェックして確実に決済）
+                    check_interval = 5
+                elif trade_duration <= 5:
+                    # 5分以下の場合、30秒ごとにチェック
+                    check_interval = 30
+                else:
+                    # 5分より長い場合、デフォルトの60秒
+                    check_interval = self.trading_config.get('trading_logic', {}).get('trade_interval', 60)
+                time.sleep(check_interval)
         except KeyboardInterrupt:
             logger.info("ユーザーによる停止")
             self.stop()
@@ -116,11 +129,27 @@ class TradingBot:
             self._sync_account_balance_if_needed()
 
         # 既存ポジションのチェックを最初に実行（リスク制限で取引できない場合でも決済は実行）
+        # アクティブポジションがある場合は必ずチェック
+        if self.active_positions:
+            logger.debug(f"アクティブポジションをチェック中: {len(self.active_positions)}件")
+            # ポジションの詳細をログに出力
+            for pos in self.active_positions:
+                entry_time = pos.get('entry_time')
+                if isinstance(entry_time, str):
+                    logger.warning(f"⚠️ ポジション {pos['id']} のentry_timeが文字列です: {entry_time}")
+                elif isinstance(entry_time, datetime):
+                    elapsed = (datetime.now() - entry_time).total_seconds() / 60
+                    logger.debug(f"  ポジション {pos['id']}: エントリー={entry_time.strftime('%H:%M:%S')}, 経過={elapsed:.2f}分, 設定時間={pos.get('duration', 1)}分")
         self._check_active_positions()
         
         # リスクチェック
         if not self.risk_manager.can_trade():
             logger.warning("リスク管理により取引を一時停止")
+            # リスク管理で取引できない場合でも、既存ポジションのチェックは継続
+            # （決済は実行する必要があるため）
+            if self.active_positions:
+                logger.debug("リスク管理で取引停止中ですが、既存ポジションのチェックを継続します")
+                self._check_active_positions()
             return
         
         # 最大ポジション数チェック
@@ -345,13 +374,44 @@ class TradingBot:
         positions_to_close = []
         
         for position in self.active_positions[:]:  # コピーを作成して安全に反復
-            elapsed_time = (current_time - position['entry_time']).total_seconds() / 60
+            # entry_timeが文字列の場合はdatetimeオブジェクトに変換
+            entry_time = position.get('entry_time')
+            if isinstance(entry_time, str):
+                try:
+                    # ISO形式の文字列をパース
+                    if 'T' in entry_time:
+                        entry_time = datetime.fromisoformat(entry_time.replace('Z', '+00:00'))
+                    else:
+                        # その他の形式を試行
+                        entry_time = datetime.strptime(entry_time, "%Y-%m-%d %H:%M:%S")
+                except (ValueError, AttributeError) as e:
+                    logger.error(f"entry_timeのパースに失敗: {entry_time}, エラー: {e}")
+                    # パースに失敗した場合は現在時刻を使用（安全のため）
+                    entry_time = current_time
+                    position['entry_time'] = entry_time
+            elif not isinstance(entry_time, datetime):
+                # datetimeオブジェクトでない場合は現在時刻を使用
+                logger.warning(f"entry_timeが不正な型です: {type(entry_time)}, 現在時刻を使用します")
+                entry_time = current_time
+                position['entry_time'] = entry_time
+            
+            elapsed_time = (current_time - entry_time).total_seconds() / 60
+            duration = position.get('duration', 1)
+            
+            # デバッグログ（経過時間を常にログ出力して確認）
+            logger.debug(f"ポジションチェック: {position['id']} | エントリー: {entry_time.strftime('%Y-%m-%d %H:%M:%S')} | 現在: {current_time.strftime('%Y-%m-%d %H:%M:%S')} | 経過: {elapsed_time:.2f}分 / 設定: {duration}分")
             
             # 取引時間が経過したかチェック（最優先）
-            if elapsed_time >= position['duration']:
-                logger.info(f"取引時間経過: {position['id']} (経過時間: {elapsed_time:.2f}分 / 設定: {position['duration']}分)")
+            # 経過時間が設定時間以上の場合にクローズ
+            # 1分の取引時間の場合、1分（60秒）経過したら確実にクローズ
+            if elapsed_time >= duration:
+                logger.info(f"✅ 取引時間経過: {position['id']} (経過時間: {elapsed_time:.2f}分 / 設定: {duration}分)")
                 positions_to_close.append(position)
                 continue
+            
+            # デバッグログ（1分の取引時間の場合、50秒以上経過したらログを出力）
+            if duration <= 1 and elapsed_time >= 0.83:  # 50秒以上経過
+                logger.info(f"⏰ ポジション監視中: {position['id']} (経過時間: {elapsed_time:.2f}分 / 設定: {duration}分) - まもなく決済されます")
             
             # 価格が取得できない場合は時間ベースのクローズのみ実行
             if current_price is None:
@@ -606,13 +666,19 @@ class TradingBot:
             return False
     
     def _sync_account_balance_if_needed(self):
-        """必要に応じてEXNESSから残高を同期"""
+        """必要に応じてEXNESSから残高と使用証拠金を同期"""
         if self.last_balance_sync is None:
             self._sync_account_balance()
+            # 使用証拠金も同期
+            if self.data_source_setting == 'exness' and self.price_fetcher.using_exness:
+                self._sync_margin_from_exness()
         else:
             elapsed = (datetime.now() - self.last_balance_sync).total_seconds()
             if elapsed >= self.sync_balance_interval:
                 self._sync_account_balance()
+                # 使用証拠金も同期
+                if self.data_source_setting == 'exness' and self.price_fetcher.using_exness:
+                    self._sync_margin_from_exness()
 
     def _print_statistics(self):
         """統計情報を表示"""

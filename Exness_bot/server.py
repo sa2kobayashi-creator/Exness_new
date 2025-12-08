@@ -13,6 +13,8 @@ import logging
 import sys
 import json
 import copy
+import warnings
+import re
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING
 
@@ -36,6 +38,127 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Streamlitの警告を抑制（missing ScriptRunContext）
+# バックグラウンドスレッドからはコンテキストにアクセスできないため、警告を抑制
+# StreamlitのすべてのロガーをERRORレベルに設定
+streamlit_loggers = [
+    'streamlit',
+    'streamlit.runtime',
+    'streamlit.runtime.scriptrunner',
+    'streamlit.runtime.scriptrunner.script_runner',
+    'streamlit.runtime.state',
+    'streamlit.runtime.caching',
+    'streamlit.runtime.legacy_caching',
+    'streamlit.logger',  # Streamlitのロガー
+]
+
+# ScriptRunContextフィルタを先に作成
+class ScriptRunContextLogFilter(logging.Filter):
+    """ScriptRunContext関連のログをフィルタリング"""
+    def filter(self, record):
+        message = record.getMessage()
+        if 'ScriptRunContext' in message or 'missing ScriptRunContext' in message:
+            return False
+        return True
+
+script_run_context_log_filter = ScriptRunContextLogFilter()
+
+for logger_name in streamlit_loggers:
+    streamlit_logger = logging.getLogger(logger_name)
+    streamlit_logger.setLevel(logging.CRITICAL)  # CRITICALレベルに設定（ほぼすべてのログを抑制）
+    # 既存のハンドラーをすべて削除
+    for handler in streamlit_logger.handlers[:]:
+        streamlit_logger.removeHandler(handler)
+    # NullHandlerを追加（何も出力しない）
+    null_handler = logging.NullHandler()
+    null_handler.setLevel(logging.CRITICAL)
+    null_handler.addFilter(script_run_context_log_filter)
+    streamlit_logger.addHandler(null_handler)
+    streamlit_logger.propagate = False  # 親ロガーに伝播しない
+    # フィルタも追加
+    streamlit_logger.addFilter(script_run_context_log_filter)
+
+# warningsモジュールでも警告を抑制（より包括的に）
+warnings.filterwarnings('ignore', message='.*missing ScriptRunContext.*', category=RuntimeWarning)
+warnings.filterwarnings('ignore', message='.*missing ScriptRunContext.*', category=UserWarning)
+warnings.filterwarnings('ignore', message='.*missing ScriptRunContext.*', category=Warning)
+warnings.filterwarnings('ignore', message='.*ScriptRunContext.*', category=RuntimeWarning)
+warnings.filterwarnings('ignore', message='.*ScriptRunContext.*', category=UserWarning)
+warnings.filterwarnings('ignore', message='.*ScriptRunContext.*', category=Warning)
+# すべてのRuntimeWarningを抑制（過度に抑制される可能性があるため、最後に）
+# warnings.filterwarnings('ignore', category=RuntimeWarning)  # コメントアウト（他の警告も抑制してしまうため）
+
+# 環境変数でStreamlitのログレベルを制御
+os.environ.setdefault('STREAMLIT_LOGGER_LEVEL', 'ERROR')
+
+# sys.stderrとsys.stdoutをフィルタリングして、missing ScriptRunContext警告を抑制
+class FilteredStream:
+    """missing ScriptRunContext警告をフィルタリングするストリームラッパー"""
+    def __init__(self, original_stream):
+        self.original_stream = original_stream
+        # より包括的なフィルタリングパターン（正規表現を使用）
+        self.filter_patterns = [
+            r'missing\s+ScriptRunContext',
+            r'ScriptRunContext',
+            r'Thread\s+.*_run_bot_thread.*missing\s+ScriptRunContext',
+            r'Thread\s+.*missing\s+ScriptRunContext',
+        ]
+    
+    def write(self, message):
+        """メッセージをフィルタリングしてから出力"""
+        if message:
+            # 文字列として扱う
+            msg_str = str(message)
+            # フィルタリング対象のメッセージかチェック（正規表現を使用）
+            should_filter = False
+            for pattern in self.filter_patterns:
+                if re.search(pattern, msg_str, re.IGNORECASE):
+                    should_filter = True
+                    break
+            
+            if not should_filter:
+                self.original_stream.write(message)
+    
+    def flush(self):
+        """フラッシュ処理"""
+        self.original_stream.flush()
+    
+    def __getattr__(self, name):
+        """その他の属性は元のストリームに委譲"""
+        return getattr(self.original_stream, name)
+
+# stderrとstdoutをフィルタリングラッパーで置き換え
+# 元のストリームを保存（必要に応じて復元可能にする）
+_original_stderr = sys.stderr
+_original_stdout = sys.stdout
+
+if not isinstance(sys.stderr, FilteredStream):
+    sys.stderr = FilteredStream(_original_stderr)
+if not isinstance(sys.stdout, FilteredStream):
+    sys.stdout = FilteredStream(_original_stdout)
+
+# sys.__stderr__とsys.__stdout__もフィルタリング（Streamlitが直接使用する可能性がある）
+if hasattr(sys, '__stderr__') and not isinstance(sys.__stderr__, FilteredStream):
+    sys.__stderr__ = FilteredStream(_original_stderr)
+if hasattr(sys, '__stdout__') and not isinstance(sys.__stdout__, FilteredStream):
+    sys.__stdout__ = FilteredStream(_original_stdout)
+
+# ルートロガーも設定（Streamlitのログがルートロガーに伝播するのを防ぐ）
+root_logger = logging.getLogger()
+# Streamlit関連のログをルートロガーでフィルタリング
+class ScriptRunContextFilter(logging.Filter):
+    """ScriptRunContext関連のログをフィルタリング"""
+    def filter(self, record):
+        message = record.getMessage()
+        if 'ScriptRunContext' in message or 'missing ScriptRunContext' in message:
+            return False
+        return True
+
+# ルートロガーにフィルタを追加
+script_run_context_filter = ScriptRunContextFilter()
+for handler in root_logger.handlers:
+    handler.addFilter(script_run_context_filter)
+root_logger.addFilter(script_run_context_filter)
 
 STATE_FILE = Path(__file__).parent / "bot_state.json"
 
@@ -312,6 +435,10 @@ def _restore_bot_state(bot, state: dict):  # 型ヒントを削除（遅延イ�
                 rm.last_reset_date = datetime.fromisoformat(last_reset).date()
             except ValueError:
                 pass
+        # 設定値を復元（保存された値があればそれを使用、なければ現在の設定から取得）
+        rm.max_loss_per_day = risk_state.get("max_loss_per_day", rm.max_loss_per_day)
+        rm.max_loss_percentage = risk_state.get("max_loss_percentage", rm.max_loss_percentage)
+        rm.max_consecutive_losses = risk_state.get("max_consecutive_losses", rm.max_consecutive_losses)
         rm.loss_cooldown_minutes = risk_state.get("loss_cooldown_minutes", rm.loss_cooldown_minutes)
         last_loss = risk_state.get("last_loss_time")
         if last_loss:
@@ -331,6 +458,25 @@ def _restore_bot_state(bot, state: dict):  # 型ヒントを削除（遅延イ�
         if margin_rate:
             rm.dynamic_margin_rate = margin_rate
         rm.last_required_margin = risk_state.get("last_required_margin", rm.last_required_margin)
+    
+    # 設定が変更されている場合、リスクマネージャーの設定値を更新
+    # これにより、UIで変更された設定が即座に反映される
+    try:
+        import streamlit as st
+        if hasattr(st, 'session_state') and st.session_state is not None:
+            risk_config = st.session_state.config.get('risk_management', {})
+            if risk_config:
+                rm = bot.risk_manager
+                # UIで設定された値で上書き（設定が変更されている場合）
+                if 'max_loss_per_day' in risk_config:
+                    rm.max_loss_per_day = risk_config.get('max_loss_per_day', rm.max_loss_per_day)
+                if 'max_consecutive_losses' in risk_config:
+                    rm.max_consecutive_losses = risk_config.get('max_consecutive_losses', rm.max_consecutive_losses)
+                if 'loss_cooldown_minutes' in risk_config:
+                    rm.loss_cooldown_minutes = risk_config.get('loss_cooldown_minutes', rm.loss_cooldown_minutes)
+    except (RuntimeError, AttributeError, ImportError):
+        # Streamlitコンテキスト外の場合はスキップ
+        pass
 
 
 def _get_trade_history():
@@ -413,26 +559,21 @@ def _clear_trade_history():
 
 def _persist_current_state(bot_snapshot: Optional[dict] = None):
     """ボットの状態を保存（バックグラウンドスレッドからも呼び出し可能）"""
+    # Streamlitコンテキストが存在するかチェック（警告を抑制）
+    # get_script_run_ctx()を呼び出すと警告が出るため、直接session_stateにアクセスを試みる
+    has_context = False
     try:
-        # メインスレッドから呼び出された場合のみsession_stateにアクセス
-        state = {
-            "config": st.session_state.get("config", {}),
-            "is_running": st.session_state.get("is_running", False),
-            "timestamp": datetime.now().isoformat()
-        }
-        
-        if bot_snapshot is not None:
-            state.update(bot_snapshot)
-        elif st.session_state.get("bot"):
-            snapshot = _capture_bot_state(st.session_state.bot)
-            state.update(snapshot)
-        else:
-            previous = st.session_state.get("persisted_state", {})
-            state["active_positions"] = previous.get("active_positions", [])
-            state["trade_history"] = previous.get("trade_history", [])
-    except (RuntimeError, AttributeError, KeyError):
-        # バックグラウンドスレッドから呼び出された場合、session_stateにアクセスできない
-        # bot_snapshotのみを使用
+        import streamlit as st
+        # session_stateにアクセスを試みる（コンテキストがない場合はRuntimeErrorが発生）
+        if hasattr(st, 'session_state') and st.session_state is not None:
+            # テストアクセス（実際には値を取得しない）
+            _ = st.session_state.get('_test', None)
+            has_context = True
+    except (RuntimeError, AttributeError, ImportError):
+        has_context = False
+    
+    # コンテキストがない場合は、bot_snapshotのみを使用
+    if not has_context:
         state = {
             "timestamp": datetime.now().isoformat(),
             "is_running": False
@@ -448,19 +589,54 @@ def _persist_current_state(bot_snapshot: Optional[dict] = None):
             state["active_positions"] = []
         if "trade_history" not in state:
             state["trade_history"] = []
+    else:
+        # メインスレッドから呼び出された場合のみsession_stateにアクセス
+        try:
+            state = {
+                "config": st.session_state.get("config", {}),
+                "is_running": st.session_state.get("is_running", False),
+                "timestamp": datetime.now().isoformat()
+            }
+            
+            if bot_snapshot is not None:
+                state.update(bot_snapshot)
+            elif st.session_state.get("bot"):
+                snapshot = _capture_bot_state(st.session_state.bot)
+                state.update(snapshot)
+            else:
+                previous = st.session_state.get("persisted_state", {})
+                state["active_positions"] = previous.get("active_positions", [])
+                state["trade_history"] = previous.get("trade_history", [])
+        except (RuntimeError, AttributeError, KeyError):
+            # エラーが発生した場合、bot_snapshotのみを使用
+            state = {
+                "timestamp": datetime.now().isoformat(),
+                "is_running": False
+            }
+            if bot_snapshot is not None:
+                state.update(bot_snapshot)
+            if "daily_stats" not in state:
+                state["daily_stats"] = {}
+            if "risk_manager" not in state:
+                state["risk_manager"] = {}
+            if "active_positions" not in state:
+                state["active_positions"] = []
+            if "trade_history" not in state:
+                state["trade_history"] = []
 
     _save_bot_state(state)
     
     # メインスレッドからのみsession_stateを更新
-    try:
-        st.session_state.persisted_state = state
-        history_length = len(state.get("trade_history", []))
-        st.session_state.current_history_length = history_length
-        if st.session_state.get("history_downloaded_count", 0) != history_length:
-            st.session_state.history_downloaded = False
-    except (RuntimeError, AttributeError):
-        # バックグラウンドスレッドから呼び出された場合、session_stateにアクセスしない
-        pass
+    if has_context:
+        try:
+            st.session_state.persisted_state = state
+            history_length = len(state.get("trade_history", []))
+            st.session_state.current_history_length = history_length
+            if st.session_state.get("history_downloaded_count", 0) != history_length:
+                st.session_state.history_downloaded = False
+        except (RuntimeError, AttributeError):
+            # バックグラウンドスレッドから呼び出された場合、session_stateにアクセスしない
+            pass
 
 
 def _run_bot_thread(bot):  # 型ヒントを削除（遅延インポートのため）
@@ -514,8 +690,59 @@ def main():
     st.set_page_config(
         page_title="EXNESS自動取引",
         page_icon="📈",
-        layout="wide"
+        layout="wide",
+        initial_sidebar_state="expanded"  # サイドバーを初期表示で展開
     )
+    
+    # サイドバーの幅を広げるカスタムCSS
+    st.markdown("""
+    <style>
+    /* サイドバーの幅を広げる（赤いラインの位置まで） */
+    section[data-testid="stSidebar"] {
+        width: 550px !important;
+        min-width: 550px !important;
+        max-width: 550px !important;
+    }
+    
+    /* サイドバーのコンテナ幅も調整 */
+    .css-1d391kg {
+        width: 550px !important;
+    }
+    
+    /* メインコンテンツエリアの幅を調整 */
+    .main .block-container {
+        padding-left: 2rem;
+        padding-right: 2rem;
+        max-width: calc(100vw - 600px);
+    }
+    
+    /* サイドバー内のテキストが折り返さないように */
+    section[data-testid="stSidebar"] .element-container {
+        word-wrap: break-word;
+        overflow-wrap: break-word;
+    }
+    
+    /* ボタンのテキストが折り返さないように */
+    section[data-testid="stSidebar"] button {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    
+    /* シンボル表示が折り返さないように */
+    section[data-testid="stSidebar"] .stButton > button {
+        white-space: nowrap;
+    }
+    
+    /* 情報ボックスのテキストが折り返さないように */
+    section[data-testid="stSidebar"] .stInfo,
+    section[data-testid="stSidebar"] .stWarning,
+    section[data-testid="stSidebar"] .stSuccess {
+        word-break: keep-all;
+        white-space: normal;
+    }
+    </style>
+    """, unsafe_allow_html=True)
     
     # まず最初にUI要素を表示してHTTP応答を返す（タイムアウト対策）
     # これが最初に実行されることで、ブラウザに素早く応答を返す
@@ -527,7 +754,6 @@ def main():
     
     # 最新のwarning/errorメッセージを表示
     if 'logs' in st.session_state and st.session_state.logs:
-        import re
         # 最新50件のログからwarningとerrorを取得
         recent_logs = list(reversed(st.session_state.logs[-50:]))
         recent_errors = [log for log in recent_logs if "🔴" in log]
@@ -755,17 +981,53 @@ def main():
             except Exception as e:
                 st.warning(f"⚠️ EXNESSシンボル一覧の取得に失敗しました: {e}")
         
+        # MetaTrader5風の通貨ペア選択UI
+        st.markdown("### 💱 取引通貨ペア / 金融商品")
+        
+        # よく使う通貨ペアのクイック選択（MetaTrader5風）
+        popular_pairs = {
+            'Forex Major': ['EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD'],
+            'Forex Cross': ['EURJPY', 'GBPJPY', 'AUDJPY', 'EURGBP', 'EURAUD'],
+            'Crypto': ['BTCUSD', 'ETHUSD', 'BTCJPY', 'ETHJPY']
+        }
+        
+        # クイック選択ボタン（よく使う通貨ペア）
+        st.markdown("**⚡ よく使う通貨ペア（クイック選択）:**")
+        quick_cols = st.columns(4)
+        quick_selected = None
+        current_quick = st.session_state.config.get('asset', 'EURUSD')
+        with quick_cols[0]:
+            is_selected = current_quick in ['EURUSD', 'EURUSDm']
+            btn_type = "primary" if is_selected else "secondary"
+            if st.button("EUR/USD", use_container_width=True, key="quick_eurusd", type=btn_type):
+                quick_selected = "EURUSD"
+        with quick_cols[1]:
+            is_selected = current_quick in ['GBPUSD', 'GBPUSDm']
+            btn_type = "primary" if is_selected else "secondary"
+            if st.button("GBP/USD", use_container_width=True, key="quick_gbpusd", type=btn_type):
+                quick_selected = "GBPUSD"
+        with quick_cols[2]:
+            is_selected = current_quick in ['USDJPY', 'USDJPYm']
+            btn_type = "primary" if is_selected else "secondary"
+            if st.button("USD/JPY", use_container_width=True, key="quick_usdjpy", type=btn_type):
+                quick_selected = "USDJPY"
+        with quick_cols[3]:
+            is_selected = current_quick in ['BTCUSD', 'BTCUSDm']
+            btn_type = "primary" if is_selected else "secondary"
+            if st.button("BTC/USD", use_container_width=True, key="quick_btcusd", type=btn_type):
+                quick_selected = "BTCUSD"
+        
         # カテゴリ別表示（EXNESS接続時）
         if categorized_symbols:
             category_labels = {
-                'major': 'メジャー',
-                'minor': 'マイナー',
-                'crypto': '仮想通貨',
-                'metals': '貴金属',
-                'indices': 'インデックス',
-                'stocks': '株式',
-                'energy': 'エネルギー',
-                'exotic': 'エキゾチック'
+                'major': '💱 メジャー通貨',
+                'minor': '💱 マイナー通貨',
+                'crypto': '₿ 仮想通貨',
+                'metals': '🥇 貴金属',
+                'indices': '📈 インデックス',
+                'stocks': '📊 株式',
+                'energy': '⚡ エネルギー',
+                'exotic': '🌍 エキゾチック'
             }
             
             # カテゴリ選択（セッション状態で管理）
@@ -774,7 +1036,7 @@ def main():
                 st.session_state.selected_category = 'すべて'
             
             selected_category_label = st.selectbox(
-                "カテゴリ",
+                "📂 カテゴリ",
                 options=category_options,
                 index=category_options.index(st.session_state.selected_category) if st.session_state.selected_category in category_options else 0,
                 help="金融商品をカテゴリで絞り込みます",
@@ -782,9 +1044,19 @@ def main():
             )
             st.session_state.selected_category = selected_category_label
             
+            # 検索機能
+            search_query = st.text_input(
+                "🔍 シンボルを検索",
+                value=st.session_state.get('symbol_search', ''),
+                placeholder="例: EUR, BTC, USD...",
+                key='symbol_search_input',
+                help="シンボル名で検索できます"
+            )
+            st.session_state.symbol_search = search_query
+            
             # 選択されたカテゴリのシンボルを表示
             if selected_category_label == 'すべて':
-                filtered_symbols = asset_options.copy()
+                symbols_to_show = asset_options.copy()
             else:
                 # ラベルからカテゴリキーを逆引き
                 selected_category = None
@@ -794,30 +1066,258 @@ def main():
                         break
                 
                 if selected_category and selected_category in categorized_symbols:
-                    filtered_symbols = [sym['name'] for sym in categorized_symbols[selected_category]]
-                    # 現在選択されているシンボルがフィルタ後のリストにない場合、デフォルトに戻す
-                    current_asset = st.session_state.config.get('asset', asset_options[0])
-                    if current_asset not in filtered_symbols and filtered_symbols:
-                        st.session_state.config['asset'] = filtered_symbols[0]
+                    symbols_to_show = [sym['name'] for sym in categorized_symbols[selected_category]]
                 else:
-                    filtered_symbols = asset_options.copy()
+                    symbols_to_show = asset_options.copy()
+            
+            # 検索フィルタ
+            if search_query:
+                symbols_to_show = [s for s in symbols_to_show if search_query.upper() in s.upper()]
+            
+            filtered_symbols = symbols_to_show
+            
+            # 検索結果が少ない場合（10個以下）のみボタン表示、それ以外はリストボックス
+            if search_query and len(filtered_symbols) <= 10 and len(filtered_symbols) > 0:
+                # 検索結果が少ない場合はボタン表示
+                st.markdown("**検索結果（クリックで選択）:**")
+                cols_per_row = 4
+                for i in range(0, len(filtered_symbols), cols_per_row):
+                    row_symbols = filtered_symbols[i:i+cols_per_row]
+                    row_cols = st.columns(len(row_symbols))
+                    for col_idx, symbol in enumerate(row_symbols):
+                        with row_cols[col_idx]:
+                            is_selected = symbol == st.session_state.config.get('asset')
+                            button_type = "primary" if is_selected else "secondary"
+                            if st.button(symbol, use_container_width=True, key=f"symbol_btn_{symbol}", type=button_type):
+                                quick_selected = symbol
+            elif search_query and len(filtered_symbols) == 0:
+                st.info("該当するシンボルがありません")
         else:
+            # EXNESS未接続時は従来の方法
             filtered_symbols = asset_options.copy()
+            search_query = st.text_input(
+                "🔍 シンボルを検索",
+                value=st.session_state.get('symbol_search', ''),
+                placeholder="例: EUR, BTC, USD...",
+                key='symbol_search_input',
+                help="シンボル名で検索できます"
+            )
+            st.session_state.symbol_search = search_query
+            if search_query:
+                filtered_symbols = [s for s in filtered_symbols if search_query.upper() in s.upper()]
+            
+            # 検索結果が少ない場合のみボタン表示
+            if search_query and len(filtered_symbols) <= 10 and len(filtered_symbols) > 0:
+                st.markdown("**検索結果（クリックで選択）:**")
+                cols_per_row = 4
+                for i in range(0, len(filtered_symbols), cols_per_row):
+                    row_symbols = filtered_symbols[i:i+cols_per_row]
+                    row_cols = st.columns(len(row_symbols))
+                    for col_idx, symbol in enumerate(row_symbols):
+                        with row_cols[col_idx]:
+                            is_selected = symbol == st.session_state.config.get('asset')
+                            button_type = "primary" if is_selected else "secondary"
+                            if st.button(symbol, use_container_width=True, key=f"symbol_btn_{symbol}_noexness", type=button_type):
+                                quick_selected = symbol
         
+        # クイック選択または通常の選択
         current_asset = st.session_state.config.get('asset', filtered_symbols[0] if filtered_symbols else asset_options[0])
+        
+        # クイック選択が行われた場合
+        if quick_selected:
+            # EXNESS接続時は、利用可能なシンボルリストから適切なシンボルを検索
+            if categorized_symbols:
+                # 利用可能なシンボルリストから検索
+                found_symbol = None
+                for cat_symbols in categorized_symbols.values():
+                    for sym_info in cat_symbols:
+                        sym_name = sym_info['name']
+                        # 標準名（EURUSD）またはMT5名（EURUSDm）のいずれかに一致
+                        if sym_name == quick_selected or sym_name == f"{quick_selected}m":
+                            found_symbol = sym_name
+                            break
+                    if found_symbol:
+                        break
+                
+                if found_symbol:
+                    current_asset = found_symbol
+                    st.session_state.config['asset'] = found_symbol
+                    st.rerun()
+                elif quick_selected in filtered_symbols or quick_selected in asset_options:
+                    current_asset = quick_selected
+                    st.session_state.config['asset'] = quick_selected
+                    st.rerun()
+            elif quick_selected in filtered_symbols or quick_selected in asset_options:
+                current_asset = quick_selected
+                st.session_state.config['asset'] = quick_selected
+                st.rerun()
+        
+        # 現在のアセットがフィルタ後のリストにない場合
         if current_asset not in filtered_symbols:
             if filtered_symbols:
                 current_asset = filtered_symbols[0]
             else:
                 filtered_symbols.append(current_asset)
         
-        asset = st.selectbox(
-            "取引通貨ペア / 金融商品",
-            filtered_symbols,
-            index=filtered_symbols.index(current_asset) if current_asset in filtered_symbols else 0,
-            help="EXNESS接続時は利用可能なシンボル一覧から選択できます",
-            key='asset_selector'
-        )
+        # モーダルの開閉状態を管理
+        if 'symbol_modal_open' not in st.session_state:
+            st.session_state.symbol_modal_open = False
+        
+        # シンボル名を整形して表示（例: EURUSD → EUR/USD, EURUSDm → EUR/USD）
+        def format_symbol_name(symbol):
+            # 既にスラッシュが含まれている場合はそのまま
+            if '/' in symbol:
+                return symbol
+            
+            # 6文字の通貨ペア（例: EURUSD）を EUR/USD に変換
+            if len(symbol) == 6 and symbol.isalpha():
+                return f"{symbol[:3]}/{symbol[3:]}"
+            
+            # 7文字で末尾が 'm' の場合（例: EURUSDm → EUR/USD）
+            if len(symbol) == 7 and symbol[-1].lower() == 'm' and symbol[:6].isalpha():
+                return f"{symbol[:3]}/{symbol[3:6]}"
+            
+            # その他はそのまま
+            return symbol
+        
+        # メインの選択UI（リストボックス + 選択ボタン）
+        if filtered_symbols:
+            # 表示用のラベルを作成
+            symbol_options = []
+            symbol_labels = {}
+            for sym in filtered_symbols:
+                label = format_symbol_name(sym)
+                symbol_options.append(sym)
+                symbol_labels[sym] = label
+            
+            # リストボックスと選択ボタンを横並びに配置
+            col_selectbox, col_button = st.columns([3, 1])
+            
+            with col_selectbox:
+                # リストボックスで選択（読み取り専用風に表示）
+                asset = st.selectbox(
+                    "📋 シンボルを選択",
+                    options=symbol_options,
+                    index=symbol_options.index(current_asset) if current_asset in symbol_options else 0,
+                    format_func=lambda x: symbol_labels.get(x, x),
+                    help="「選択」ボタンからモーダルで選択できます",
+                    key='asset_selector',
+                    disabled=False  # リストボックスからも選択可能
+                )
+            
+            with col_button:
+                st.write("")  # 垂直方向の位置合わせ
+                st.write("")  # 垂直方向の位置合わせ
+                if st.button("🔍 選択", use_container_width=True, key="open_symbol_modal"):
+                    st.session_state.symbol_modal_open = True
+                    st.rerun()
+            
+            # モーダル表示（展開可能なセクションとして実装）
+            if st.session_state.symbol_modal_open:
+                with st.expander("📋 シンボル選択モーダル", expanded=True):
+                    st.markdown("### 💱 シンボルを選択")
+                    
+                    # モーダル内の検索とカテゴリフィルタ
+                    modal_col1, modal_col2 = st.columns([2, 1])
+                    
+                    with modal_col1:
+                        modal_search = st.text_input(
+                            "🔍 検索",
+                            value=st.session_state.get('symbol_search', ''),
+                            placeholder="例: EUR, BTC, USD...",
+                            key='modal_symbol_search',
+                            help="シンボル名で検索"
+                        )
+                        st.session_state.symbol_search = modal_search
+                    
+                    modal_category = None
+                    with modal_col2:
+                        if categorized_symbols:
+                            modal_category = st.selectbox(
+                                "📂 カテゴリ",
+                                options=category_options,
+                                index=category_options.index(st.session_state.selected_category) if st.session_state.selected_category in category_options else 0,
+                                key='modal_category_selector'
+                            )
+                            st.session_state.selected_category = modal_category
+                    
+                    # モーダル内のシンボル一覧（カテゴリと検索でフィルタ）
+                    if categorized_symbols:
+                        # カテゴリでフィルタ
+                        if modal_category == 'すべて':
+                            modal_symbols_to_show = asset_options.copy()
+                        else:
+                            selected_cat_key = None
+                            for cat, label in category_labels.items():
+                                if label == modal_category:
+                                    selected_cat_key = cat
+                                    break
+                            
+                            if selected_cat_key and selected_cat_key in categorized_symbols:
+                                modal_symbols_to_show = [sym['name'] for sym in categorized_symbols[selected_cat_key]]
+                            else:
+                                modal_symbols_to_show = asset_options.copy()
+                        
+                        # 検索でフィルタ
+                        if modal_search:
+                            modal_symbols_to_show = [s for s in modal_symbols_to_show if modal_search.upper() in s.upper()]
+                        
+                        modal_filtered = modal_symbols_to_show
+                    else:
+                        # EXNESS未接続時
+                        modal_filtered = filtered_symbols.copy()
+                        if modal_search:
+                            modal_filtered = [s for s in modal_filtered if modal_search.upper() in s.upper()]
+                    
+                    # シンボル一覧をグリッド表示（ボタン形式）
+                    if modal_filtered:
+                        st.markdown("**シンボル一覧（クリックで選択）:**")
+                        cols_per_row = 5
+                        selected_in_modal = None
+                        
+                        for i in range(0, len(modal_filtered), cols_per_row):
+                            row_symbols = modal_filtered[i:i+cols_per_row]
+                            row_cols = st.columns(len(row_symbols))
+                            for col_idx, symbol in enumerate(row_symbols):
+                                with row_cols[col_idx]:
+                                    is_selected = symbol == current_asset
+                                    button_type = "primary" if is_selected else "secondary"
+                                    if st.button(
+                                        format_symbol_name(symbol),
+                                        use_container_width=True,
+                                        key=f"modal_symbol_btn_{symbol}",
+                                        type=button_type
+                                    ):
+                                        selected_in_modal = symbol
+                        
+                        # モーダル内でシンボルが選択された場合
+                        if selected_in_modal:
+                            st.session_state.config['asset'] = selected_in_modal
+                            st.session_state.symbol_modal_open = False
+                            st.rerun()
+                        
+                        # 閉じるボタン
+                        st.markdown("---")
+                        if st.button("❌ 閉じる", use_container_width=True, key="close_symbol_modal"):
+                            st.session_state.symbol_modal_open = False
+                            st.rerun()
+                    else:
+                        st.info("該当するシンボルがありません")
+        else:
+            # フィルタ結果が空の場合
+            asset = current_asset
+            st.warning("シンボルが見つかりません。検索条件を変更してください。")
+        
+        # 選択されたシンボルの情報を表示（MetaTrader5風）
+        if exness_symbols_info and asset in exness_symbols_info:
+            symbol_info = exness_symbols_info[asset]
+            info_cols = st.columns(3)
+            with info_cols[0]:
+                st.caption(f"📊 カテゴリ: {symbol_info.get('category', 'N/A')}")
+            with info_cols[1]:
+                st.caption(f"💰 1ロット: ${symbol_info.get('lot_size_usd', 100000):,.0f}")
+            with info_cols[2]:
+                st.caption(f"📏 最小ロット: {symbol_info.get('volume_min', 0.01)}")
         
         trade_duration = st.slider("取引時間（分）", 1, 60, st.session_state.config.get('trade_duration', 1))
         
@@ -1155,22 +1655,207 @@ def main():
                 st.subheader("アクティブなポジション")
                 st.info("💡 **注意**: 既存のポジションのロット数は変更されません。新しいポジションは現在の設定値（ロット数）で作成されます。")
                 positions_data = []
+                
+                # 現在価格を取得（全ポジションで共有）
+                asset = st.session_state.bot.trading_config.get('asset', '')
+                try:
+                    current_price = st.session_state.bot.price_fetcher.get_current_price(asset)
+                except:
+                    current_price = None
+                
                 for pos in st.session_state.bot.active_positions:
                     lot_size = pos.get('lot_size', 0.01)
+                    entry_price = pos.get('entry_price', 0.0)
+                    
+                    # エントリー時間の表示（タイムゾーン情報も含める）
+                    entry_time = pos['entry_time']
+                    if isinstance(entry_time, str):
+                        try:
+                            entry_time = datetime.fromisoformat(entry_time.replace('Z', '+00:00'))
+                        except:
+                            entry_time = datetime.now()
+                    
+                    # 経過時間を計算（分単位）
+                    if isinstance(entry_time, datetime):
+                        elapsed_seconds = (datetime.now() - entry_time).total_seconds()
+                        elapsed_minutes = elapsed_seconds / 60
+                        elapsed_str = f"{elapsed_minutes:.1f}分"
+                    else:
+                        elapsed_str = "不明"
+                    
+                    # タイムゾーン情報がない場合は、システムのローカル時間として表示
+                    if isinstance(entry_time, datetime):
+                        if entry_time.tzinfo is None:
+                            entry_time_str = entry_time.strftime("%Y-%m-%d %H:%M:%S") + " (ローカル時間)"
+                        else:
+                            entry_time_str = entry_time.strftime("%Y-%m-%d %H:%M:%S %Z")
+                    else:
+                        entry_time_str = "不明"
+                    
+                    # 現在価格と損益を計算
+                    if current_price is not None:
+                        current_price_str = f"${current_price:.5f}"
+                        # 損益計算
+                        if pos.get('type') == 'BUY':
+                            price_change_pct = ((current_price - entry_price) / entry_price) * 100
+                        else:  # SELL
+                            price_change_pct = ((entry_price - current_price) / entry_price) * 100
+                        
+                        # ポジションサイズから損益を計算
+                        position_size = pos.get('position_size', 0.0)
+                        if position_size > 0:
+                            profit_loss = (position_size * price_change_pct) / 100
+                        else:
+                            # 後方互換性: 投資額とレバレッジから計算
+                            investment = pos.get('investment', 0.0)
+                            leverage = st.session_state.bot.risk_manager.current_leverage
+                            position_size = investment * leverage
+                            profit_loss = (position_size * price_change_pct) / 100
+                        
+                        profit_loss_str = f"${profit_loss:+.2f}"
+                        price_change_str = f"{price_change_pct:+.2f}%"
+                    else:
+                        current_price_str = "取得中..."
+                        profit_loss_str = "-"
+                        price_change_str = "-"
+                    
                     positions_data.append({
                         "ID": pos['id'],
                         "資産": pos['asset'],
                         "タイプ": pos['type'],
-                        "エントリー価格": f"${pos['entry_price']:.5f}",
+                        "エントリー価格": f"${entry_price:.5f}",
+                        "現在価格": current_price_str,
+                        "価格変動": price_change_str,
+                        "損益": profit_loss_str,
+                        "経過時間": elapsed_str,
                         "取引量（ロット）": f"{lot_size:.2f}",
                         "投資額": f"${pos['investment']:.2f}",
-                        "エントリー時間": pos['entry_time'].strftime("%Y-%m-%d %H:%M:%S"),
+                        "エントリー時間": entry_time_str,
                         "信頼度": f"{pos['confidence']:.2f}"
                     })
                 positions_df = pd.DataFrame(positions_data).astype(str)
                 st.dataframe(positions_df, use_container_width=True, hide_index=True)
             else:
+                # ボット実行中の場合は、より詳細な情報を表示
+                st.subheader("アクティブなポジション")
                 st.info("現在アクティブなポジションはありません")
+                
+                # ポジションが成立しない理由を分析して表示
+                reasons = []
+                
+                # リスク管理チェック
+                if st.session_state.bot.risk_manager:
+                    risk_status = st.session_state.bot.risk_manager.get_risk_status()
+                    if not risk_status.get('can_trade', False):
+                        reason_text = "⚠️ **リスク管理により取引が一時停止されています**\n"
+                        if risk_status.get('daily_loss', 0) >= risk_status.get('max_daily_loss', 0):
+                            reason_text += f"- 日次損失制限に達しています: ${risk_status.get('daily_loss', 0):.2f} / ${risk_status.get('max_daily_loss', 0):.2f}"
+                        elif risk_status.get('consecutive_losses', 0) >= risk_status.get('max_consecutive_losses', 0):
+                            reason_text += f"- 連続損失制限に達しています: {risk_status.get('consecutive_losses', 0)} / {risk_status.get('max_consecutive_losses', 0)}"
+                            if risk_status.get('cooldown_until'):
+                                reason_text += f"\n- クールダウン中: {risk_status.get('cooldown_until')}まで待機"
+                        else:
+                            reason_text += "- リスク管理により取引がブロックされています"
+                        reasons.append(reason_text)
+                
+                # 最大ポジション数チェック
+                max_positions = st.session_state.bot.trading_config.get('trading_logic', {}).get('max_positions', 1)
+                current_positions = len(st.session_state.bot.active_positions)
+                if current_positions >= max_positions:
+                    reasons.append(f"📊 **最大ポジション数に達しています**: {current_positions} / {max_positions}")
+                
+                # 最新のログから理由を抽出
+                if 'logs' in st.session_state and st.session_state.logs:
+                    recent_logs = list(reversed(st.session_state.logs[-30:]))  # 最新30件
+                    
+                    # 価格データ取得エラー
+                    price_data_errors = [log for log in recent_logs if '十分な価格データが取得できませんでした' in log or '価格データを取得できませんでした' in log]
+                    if price_data_errors:
+                        reasons.append("📉 **価格データが取得できません**: EXNESS接続またはデータ取得に問題があります")
+                    
+                    # 信頼度チェック
+                    confidence_logs = [log for log in recent_logs if '信頼度が低いため取引をスキップ' in log]
+                    if confidence_logs:
+                        # 最新の信頼度ログから数値を抽出
+                        latest_confidence_log = confidence_logs[0] if confidence_logs else ""
+                        confidence_match = re.search(r'(\d+\.\d+) < (\d+\.\d+)', latest_confidence_log)
+                        if confidence_match:
+                            current_conf = float(confidence_match.group(1))
+                            min_conf = float(confidence_match.group(2))
+                            reasons.append(f"📊 **信頼度が低い**: {current_conf:.2%} < {min_conf:.2%} (最小信頼度)")
+                    
+                    # HOLDシグナル
+                    hold_logs = [log for log in recent_logs if 'HOLDシグナル' in log or '分析結果: HOLD' in log]
+                    if hold_logs:
+                        # 最新の分析結果を取得
+                        analysis_logs = [log for log in recent_logs if '分析結果:' in log]
+                        if analysis_logs:
+                            latest_analysis = analysis_logs[0]
+                            reasons.append(f"🟡 **HOLDシグナル**: {latest_analysis.split('分析結果:')[1].strip() if '分析結果:' in latest_analysis else '取引シグナルなし'}")
+                    
+                    # 投資額/証拠金エラー
+                    investment_errors = [log for log in recent_logs if '投資額/証拠金がリスク制限を超えています' in log or '投資額が無効です' in log]
+                    if investment_errors:
+                        reasons.append("💰 **投資額/証拠金の問題**: リスク制限を超えているか、投資額が無効です")
+                    
+                    # EXNESS接続エラー
+                    exness_errors = [log for log in recent_logs if 'EXNESS接続' in log and ('失敗' in log or 'エラー' in log)]
+                    if exness_errors:
+                        reasons.append("🔌 **EXNESS接続エラー**: MT5への接続に問題があります")
+                
+                # 理由を表示
+                if reasons:
+                    st.markdown("### ❓ ポジションが成立しない理由")
+                    for i, reason in enumerate(reasons, 1):
+                        st.markdown(f"{i}. {reason}")
+                else:
+                    # 理由が特定できない場合、最新の分析結果を表示
+                    if 'logs' in st.session_state and st.session_state.logs:
+                        recent_logs = list(reversed(st.session_state.logs[-10:]))
+                        analysis_logs = [log for log in recent_logs if '分析結果:' in log]
+                        if analysis_logs:
+                            st.info(f"最新の分析結果: {analysis_logs[0]}")
+                        else:
+                            st.info("取引条件を満たすシグナルがまだ検出されていません。しばらくお待ちください。")
+                
+                # ボットの状態を表示（デバッグ情報）
+                with st.expander("🔍 ボット状態の詳細", expanded=False):
+                    st.write("**ボット実行状態:**")
+                    st.write(f"- 実行中: {st.session_state.bot.is_running}")
+                    st.write(f"- アクティブポジション数: {len(st.session_state.bot.active_positions)}")
+                    
+                    # リスク管理状態
+                    if st.session_state.bot.risk_manager:
+                        risk_status = st.session_state.bot.risk_manager.get_risk_status()
+                        st.write("**リスク管理状態:**")
+                        st.write(f"- 取引可能: {risk_status.get('can_trade', False)}")
+                        st.write(f"- 日次損失: ${risk_status.get('daily_loss', 0):.2f} / ${risk_status.get('max_daily_loss', 0):.2f}")
+                        st.write(f"- 連続損失: {risk_status.get('consecutive_losses', 0)} / {risk_status.get('max_consecutive_losses', 0)}")
+                        st.write(f"- 利用可能証拠金: ${risk_status.get('available_margin', 0):.2f}")
+                    
+                    # 取引設定
+                    st.write("**取引設定:**")
+                    asset = st.session_state.bot.trading_config.get('asset', 'N/A')
+                    min_confidence = st.session_state.bot.trading_config.get('trading_logic', {}).get('min_confidence', 0.6)
+                    max_positions = st.session_state.bot.trading_config.get('trading_logic', {}).get('max_positions', 1)
+                    investment = st.session_state.bot.trading_config.get('initial_investment', 10)
+                    st.write(f"- 資産: {asset}")
+                    st.write(f"- 最小信頼度: {min_confidence:.2%}")
+                    st.write(f"- 最大ポジション数: {max_positions}")
+                    st.write(f"- 初期投資額: ${investment:.2f}")
+                    
+                    # データソース
+                    data_source = "EXNESS API" if st.session_state.bot.price_fetcher.using_exness else "シミュレーション"
+                    st.write(f"- データソース: {data_source}")
+                    
+                    # 最新のログから取引関連の情報を表示
+                    if 'logs' in st.session_state and st.session_state.logs:
+                        recent_logs = list(reversed(st.session_state.logs[-20:]))  # 最新20件
+                        trading_logs = [log for log in recent_logs if any(keyword in log for keyword in ['取引', 'シグナル', '分析結果', '信頼度', 'リスク管理', 'HOLD', 'スキップ'])]
+                        if trading_logs:
+                            st.write("**最新の取引ログ:**")
+                            for log in trading_logs[:10]:  # 最新10件
+                                st.text(log)
         else:
             st.info("ボットが開始されていません。サイドバーからボットを開始してください。")
     
@@ -1438,6 +2123,35 @@ def main():
         )
         st.session_state.config.setdefault('risk_management', {})['max_loss_per_day'] = detailed_max_loss
         
+        # 連続損失設定
+        max_consecutive_losses = st.number_input(
+            "最大連続損失回数",
+            min_value=1,
+            max_value=100,
+            value=int(st.session_state.config.get('risk_management', {}).get('max_consecutive_losses', 3)),
+            step=1,
+            help="連続して損失が発生した場合、この回数に達すると取引が自動的に停止します。クールダウン期間後に再開されます。"
+        )
+        st.session_state.config.setdefault('risk_management', {})['max_consecutive_losses'] = max_consecutive_losses
+        
+        # 連続損失後のクールダウン時間
+        loss_cooldown_minutes = st.number_input(
+            "連続損失後のクールダウン時間（分）",
+            min_value=1,
+            max_value=60,
+            value=int(st.session_state.config.get('risk_management', {}).get('loss_cooldown_minutes', 5)),
+            step=1,
+            help="連続損失制限に達した後、取引を再開するまでの待機時間（分）を設定します。"
+        )
+        st.session_state.config.setdefault('risk_management', {})['loss_cooldown_minutes'] = loss_cooldown_minutes
+        
+        # 設定が変更された場合、実行中のボットにも反映
+        if st.session_state.bot and st.session_state.bot.risk_manager:
+            risk_manager = st.session_state.bot.risk_manager
+            risk_manager.max_loss_per_day = detailed_max_loss
+            risk_manager.max_consecutive_losses = max_consecutive_losses
+            risk_manager.loss_cooldown_minutes = loss_cooldown_minutes
+        
         # その他の詳細設定
         st.markdown("### その他の設定")
         with st.expander("全設定をJSON形式で表示"):
@@ -1455,15 +2169,72 @@ def main():
 
     _persist_current_state()
     
-    # 自動リロード（実行中の場合）- ちらつきを防ぐため、リロード間隔を調整
+    # 自動リロード（実行中の場合）
     if st.session_state.is_running:
+        import time
+        
+        # 最後のリロード時刻を記録
+        if 'last_auto_reload_time' not in st.session_state:
+            st.session_state.last_auto_reload_time = time.time()
+        
         # データが変更された場合のみリロード（ちらつきを防ぐ）
         current_stats_hash = None
         current_balance_hash = None
+        should_reload = False
+        
         if st.session_state.bot:
             stats = st.session_state.bot.daily_stats
             # 残高もハッシュに含める（残高が変更された場合もUIを更新）
             bot_balance = getattr(st.session_state.bot.risk_manager, 'account_balance', 0.0)
+            
+            # アクティブポジションの詳細情報をハッシュに含める（価格や損益の変更も検知）
+            positions_hash_data = []
+            if st.session_state.bot.active_positions:
+                asset = st.session_state.bot.trading_config.get('asset', '')
+                # 現在価格を取得（可能な場合）
+                try:
+                    current_price = st.session_state.bot.price_fetcher.get_current_price(asset)
+                except:
+                    current_price = None
+                
+                for pos in st.session_state.bot.active_positions:
+                    # ポジションの基本情報
+                    pos_id = pos.get('id', '')
+                    entry_price = round(pos.get('entry_price', 0.0), 5)
+                    entry_time = pos.get('entry_time')
+                    
+                    # entry_timeが文字列の場合はdatetimeに変換
+                    if isinstance(entry_time, str):
+                        try:
+                            entry_time = datetime.fromisoformat(entry_time.replace('Z', '+00:00'))
+                        except:
+                            entry_time = datetime.now()
+                    
+                    # 経過時間を計算（分単位、小数点以下1桁で丸める）
+                    if isinstance(entry_time, datetime):
+                        elapsed_minutes = round((datetime.now() - entry_time).total_seconds() / 60, 1)
+                    else:
+                        elapsed_minutes = 0.0
+                    
+                    # 現在価格が取得できる場合、損益も計算してハッシュに含める
+                    if current_price is not None:
+                        if pos.get('type') == 'BUY':
+                            price_change = round(((current_price - entry_price) / entry_price) * 100, 2)
+                        else:  # SELL
+                            price_change = round(((entry_price - current_price) / entry_price) * 100, 2)
+                    else:
+                        price_change = 0.0
+                    
+                    # ポジションのハッシュデータ（ID、エントリー価格、現在価格、経過時間、価格変動率）
+                    positions_hash_data.append((
+                        pos_id,
+                        entry_price,
+                        round(current_price, 5) if current_price is not None else 0.0,
+                        elapsed_minutes,
+                        price_change
+                    ))
+            
+            # 統計とポジション情報を含むハッシュを計算
             current_stats_hash = hash((
                 stats.get('total_trades', 0),
                 stats.get('winning_trades', 0),
@@ -1471,6 +2242,7 @@ def main():
                 stats.get('total_profit', 0),
                 stats.get('total_loss', 0),
                 len(st.session_state.bot.active_positions),
+                tuple(positions_hash_data),  # ポジションの詳細情報を含む
                 round(bot_balance, 2)  # 残高も含める（小数点以下2桁で丸める）
             ))
             current_balance_hash = round(bot_balance, 2)
@@ -1480,15 +2252,21 @@ def main():
         if 'last_balance_hash' not in st.session_state:
             st.session_state.last_balance_hash = None
         
-        # データが変更された場合、または一定時間経過した場合のみリロード
+        # データが変更された場合にリロード
         balance_changed = current_balance_hash is not None and current_balance_hash != st.session_state.last_balance_hash
-        if current_stats_hash != st.session_state.last_rerun_hash or balance_changed:
+        data_changed = current_stats_hash != st.session_state.last_rerun_hash
+        
+        # 一定時間（5秒）経過した場合もリロード（ポジションの更新を確実に反映）
+        current_time = time.time()
+        time_elapsed = current_time - st.session_state.last_auto_reload_time
+        time_based_reload = time_elapsed >= 5.0  # 5秒ごとにリロード
+        
+        if data_changed or balance_changed or time_based_reload:
             st.session_state.last_rerun_hash = current_stats_hash
             if current_balance_hash is not None:
                 st.session_state.last_balance_hash = current_balance_hash
-            # time.sleep()を削除 - リクエストをブロックしてタイムアウトの原因となる
+            st.session_state.last_auto_reload_time = current_time
             st.rerun()
-        # データが変更されていない場合は、自動リロードしない（Streamlitのデフォルト動作に任せる）
 
 
 # Streamlitは自動的にスクリプトを実行するため、main()を直接呼び出す

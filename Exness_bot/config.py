@@ -3,6 +3,12 @@ EXNESS自動取引 - 設定ファイル
 """
 
 import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+# .envファイルを読み込む（プロジェクトルートから）
+env_path = Path(__file__).parent.parent / '.env'
+load_dotenv(dotenv_path=env_path)
 
 # EXNESS設定
 EXNESS_CONFIG = {

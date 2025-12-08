@@ -1,69 +1,296 @@
 {
   "config": {
-    "asset": "EURUSD",
-    "trade_duration": 1,
-    "initial_investment": 33.333333333333336,
-    "account_balance": 1000.0,
-    "leverage": 30.0,
-    "max_investment": null,
-    "risk_management": {
-      "max_loss_per_day": 50,
-      "max_loss_percentage": 10,
-      "stop_loss_percentage": 2.0,
-      "take_profit_percentage": 3.0,
-      "max_consecutive_losses": 10,
-      "loss_cooldown_minutes": 3
-    },
-    "prediction": {
-      "prediction_minutes": 5.0,
-      "indicators": [
-        "SMA",
-        "RSI",
-        "MACD",
-        "BB"
-      ],
-      "sma_periods": [
-        5,
-        10,
-        20
-      ],
-      "rsi_period": 14,
-      "macd_fast": 12,
-      "macd_slow": 26,
-      "macd_signal": 9,
-      "bb_period": 20,
-      "bb_std": 2
-    },
-    "trading_logic": {
-      "min_confidence": 0.6,
-      "trade_interval": 30,
-      "max_positions": 1
-    },
-    "data_source": "exness",
-    "simulation_volatility": 3.0,
     "exness": {
       "login": 270533795,
       "password": "UZ433byci2WQ/A+",
-      "server": "Exness-MT5Trial17",
-      "path": "C:\\Program Files\\MetaTrader 5\\terminal64.exe",
-      "account_type": "forex",
-      "max_candles": 500,
-      "instrument_map": {
-        "EURUSD": "EURUSD",
-        "GBPUSD": "GBPUSD",
-        "USDJPY": "USDJPY",
-        "AUDUSD": "AUDUSD",
-        "USDCHF": "USDCHF",
-        "USDCAD": "USDCAD",
-        "NZDUSD": "NZDUSD",
-        "BTCUSD": "BTCUSD",
-        "ETHUSD": "ETHUSD"
-      }
+      "server": "Exness-Demo",
+      "account_type": "standard"
     },
-    "lot_size": 0.01
+    "data_source": "exness",
+    "lot_size": 0.4,
+    "initial_investment": 200.0,
+    "asset": "USDJPYm",
+    "trade_duration": 1,
+    "account_balance": 12177.88,
+    "leverage": 200.0,
+    "risk_management": {
+      "max_loss_per_day": 5000,
+      "stop_loss_percentage": 2.0,
+      "take_profit_percentage": 3.0,
+      "max_consecutive_losses": 10,
+      "loss_cooldown_minutes": 5
+    },
+    "trading_logic": {
+      "min_confidence": 0.2
+    },
+    "prediction": {
+      "prediction_minutes": 5.0
+    }
   },
-  "is_running": false,
-  "timestamp": "2025-12-06T16:21:45.268331",
-  "active_positions": [],
-  "trade_history": []
+  "is_running": true,
+  "timestamp": "2025-12-08T15:59:40.814421",
+  "active_positions": [
+    {
+      "id": "SELL_1765177175",
+      "asset": "USDJPYm",
+      "type": "SELL",
+      "entry_price": 155.234,
+      "investment": 200.0,
+      "lot_size": 0.4,
+      "position_size": 40000.0,
+      "entry_time": "2025-12-08T15:59:35.458842",
+      "duration": 1,
+      "confidence": 0.65,
+      "margin": 1.0
+    }
+  ],
+  "trade_history": [
+    {
+      "position_id": "SELL_1765165536",
+      "asset": "EURUSD",
+      "type": "SELL",
+      "entry_price": 1.16512,
+      "exit_price": 1.16516,
+      "investment": 3333.3333333333335,
+      "price_change": -0.003433122768473634,
+      "profit_loss": -4.000137324914739,
+      "entry_time": "2025-12-08T12:45:36.342480",
+      "exit_time": "2025-12-08T12:46:15.585970",
+      "duration": 0.6540581666666667
+    },
+    {
+      "position_id": "BUY_1765166455",
+      "asset": "1INCHUSDm",
+      "type": "BUY",
+      "entry_price": 0.25473,
+      "exit_price": 155.177,
+      "investment": 0.42635,
+      "price_change": 60818.22714246457,
+      "profit_loss": 7778.955342656932,
+      "entry_time": "2025-12-08T13:00:55.551572",
+      "exit_time": "2025-12-08T14:23:57.970435",
+      "duration": 83.04031438333332
+    },
+    {
+      "position_id": "BUY_1765171636",
+      "asset": "USDJPYm",
+      "type": "BUY",
+      "entry_price": 155.199,
+      "exit_price": 155.187,
+      "investment": 200.0,
+      "price_change": -0.007732008582529819,
+      "profit_loss": -3.0928034330119276,
+      "entry_time": "2025-12-08T14:27:16.717480",
+      "exit_time": "2025-12-08T14:35:48.595300",
+      "duration": 8.531297
+    },
+    {
+      "position_id": "SELL_1765172149",
+      "asset": "USDJPYm",
+      "type": "SELL",
+      "entry_price": 155.187,
+      "exit_price": 155.186,
+      "investment": 200.0,
+      "price_change": 0.0006443838723635193,
+      "profit_loss": 0.2577535489454077,
+      "entry_time": "2025-12-08T14:35:49.139882",
+      "exit_time": "2025-12-08T14:46:13.640789",
+      "duration": 10.40834845
+    },
+    {
+      "position_id": "SELL_1765173754",
+      "asset": "USDJPYm",
+      "type": "SELL",
+      "entry_price": 155.166,
+      "exit_price": 155.118,
+      "investment": 200.0,
+      "price_change": 0.03093461196396235,
+      "profit_loss": 12.373844785584941,
+      "entry_time": "2025-12-08T15:02:34.650113",
+      "exit_time": "2025-12-08T15:12:33.421070",
+      "duration": 9.97951595
+    },
+    {
+      "position_id": "BUY_1765174734",
+      "asset": "USDJPYm",
+      "type": "BUY",
+      "entry_price": 155.178,
+      "exit_price": 155.24,
+      "investment": 200.0,
+      "price_change": 0.03995411720734371,
+      "profit_loss": 15.981646882937484,
+      "entry_time": "2025-12-08T15:18:54.691689",
+      "exit_time": "2025-12-08T15:22:06.052978",
+      "duration": 3.1893548166666665
+    },
+    {
+      "position_id": "BUY_1765174926",
+      "asset": "USDJPYm",
+      "type": "BUY",
+      "entry_price": 155.24,
+      "exit_price": 155.271,
+      "investment": 200.0,
+      "price_change": 0.019969080133971584,
+      "profit_loss": 7.987632053588634,
+      "entry_time": "2025-12-08T15:22:06.093375",
+      "exit_time": "2025-12-08T15:28:46.358770",
+      "duration": 6.671089916666667
+    },
+    {
+      "position_id": "BUY_1765175326",
+      "asset": "USDJPYm",
+      "type": "BUY",
+      "entry_price": 155.271,
+      "exit_price": 155.263,
+      "investment": 200.0,
+      "price_change": -0.005152282138957923,
+      "profit_loss": -2.0609128555831693,
+      "entry_time": "2025-12-08T15:28:46.382722",
+      "exit_time": "2025-12-08T15:30:48.722468",
+      "duration": 2.038995766666667
+    },
+    {
+      "position_id": "BUY_1765175448",
+      "asset": "USDJPYm",
+      "type": "BUY",
+      "entry_price": 155.263,
+      "exit_price": 155.188,
+      "investment": 200.0,
+      "price_change": -0.048305133869638646,
+      "profit_loss": -19.322053547855457,
+      "entry_time": "2025-12-08T15:30:48.995706",
+      "exit_time": "2025-12-08T15:37:57.290975",
+      "duration": 7.138254483333333
+    },
+    {
+      "position_id": "SELL_1765175877",
+      "asset": "USDJPYm",
+      "type": "SELL",
+      "entry_price": 155.188,
+      "exit_price": 155.181,
+      "investment": 200.0,
+      "price_change": 0.0045106580405550566,
+      "profit_loss": 1.8042632162220227,
+      "entry_time": "2025-12-08T15:37:57.390914",
+      "exit_time": "2025-12-08T15:39:13.884339",
+      "duration": 1.2748904166666668
+    },
+    {
+      "position_id": "SELL_1765175953",
+      "asset": "USDJPYm",
+      "type": "SELL",
+      "entry_price": 155.181,
+      "exit_price": 155.18,
+      "investment": 200.0,
+      "price_change": 0.0006444087871612987,
+      "profit_loss": 0.2577635148645195,
+      "entry_time": "2025-12-08T15:39:13.942650",
+      "exit_time": "2025-12-08T15:40:17.265071",
+      "duration": 1.0553736833333334
+    },
+    {
+      "position_id": "SELL_1765176020",
+      "asset": "USDJPYm",
+      "type": "SELL",
+      "entry_price": 155.18,
+      "exit_price": 155.219,
+      "investment": 200.0,
+      "price_change": -0.02513210465265322,
+      "profit_loss": -10.052841861061287,
+      "entry_time": "2025-12-08T15:40:20.482931",
+      "exit_time": "2025-12-08T15:41:23.889181",
+      "duration": 1.0567708333333334
+    },
+    {
+      "position_id": "BUY_1765176087",
+      "asset": "USDJPYm",
+      "type": "BUY",
+      "entry_price": 155.223,
+      "exit_price": 155.2,
+      "investment": 200.0,
+      "price_change": -0.014817391752526722,
+      "profit_loss": -5.926956701010689,
+      "entry_time": "2025-12-08T15:41:27.123964",
+      "exit_time": "2025-12-08T15:44:35.046724",
+      "duration": 3.1320460000000003
+    },
+    {
+      "position_id": "BUY_1765176275",
+      "asset": "USDJPYm",
+      "type": "BUY",
+      "entry_price": 155.2,
+      "exit_price": 155.257,
+      "investment": 200.0,
+      "price_change": 0.03672680412372189,
+      "profit_loss": 14.690721649488756,
+      "entry_time": "2025-12-08T15:44:35.074480",
+      "exit_time": "2025-12-08T15:50:31.876869",
+      "duration": 5.946706483333333
+    },
+    {
+      "position_id": "BUY_1765176632",
+      "asset": "USDJPYm",
+      "type": "BUY",
+      "entry_price": 155.257,
+      "exit_price": 155.248,
+      "investment": 200.0,
+      "price_change": -0.005796840078073485,
+      "profit_loss": -2.318736031229394,
+      "entry_time": "2025-12-08T15:50:32.023435",
+      "exit_time": "2025-12-08T15:53:01.477317",
+      "duration": 2.490898033333333
+    },
+    {
+      "position_id": "BUY_1765176796",
+      "asset": "USDJPYm",
+      "type": "BUY",
+      "entry_price": 155.249,
+      "exit_price": 155.246,
+      "investment": 200.0,
+      "price_change": -0.0019323795966388853,
+      "profit_loss": -0.7729518386555542,
+      "entry_time": "2025-12-08T15:53:16.804455",
+      "exit_time": "2025-12-08T15:55:11.991057",
+      "duration": 1.9197767
+    },
+    {
+      "position_id": "SELL_1765176912",
+      "asset": "USDJPYm",
+      "type": "SELL",
+      "entry_price": 155.246,
+      "exit_price": 155.234,
+      "investment": 200.0,
+      "price_change": 0.007729667753114704,
+      "profit_loss": 3.0918671012458816,
+      "entry_time": "2025-12-08T15:55:12.133956",
+      "exit_time": "2025-12-08T15:59:35.050278",
+      "duration": 4.3819387
+    }
+  ],
+  "daily_stats": {
+    "total_trades": 10,
+    "winning_trades": 4,
+    "losing_trades": 6,
+    "total_profit": 19.84461548182118,
+    "total_loss": 40.45445283539554,
+    "start_time": "2025-12-08T15:30:48.333810"
+  },
+  "risk_manager": {
+    "daily_loss": 40.45445283539554,
+    "daily_trades": 10,
+    "consecutive_losses": 0,
+    "last_reset_date": "2025-12-08",
+    "max_loss_per_day": 5000,
+    "max_loss_percentage": 10,
+    "max_consecutive_losses": 10,
+    "loss_cooldown_minutes": 5,
+    "last_loss_time": null,
+    "account_balance": 12177.88,
+    "used_margin": 800.0,
+    "base_leverage": 200.0,
+    "current_leverage": 200.0,
+    "available_margin": 11377.88,
+    "margin_rate": 0.005,
+    "last_required_margin": 1.0
+  }
 }
