@@ -494,6 +494,32 @@ def _get_trade_history():
     return trades
 
 
+def _get_active_positions():
+    """現在または保存済みのアクティブポジションを取得"""
+    if st.session_state.bot and st.session_state.bot.active_positions:
+        return st.session_state.bot.active_positions
+    
+    positions = []
+    persisted_state = st.session_state.get("persisted_state", {})
+    for pos in persisted_state.get("active_positions", []):
+        lot_size = pos.get("lot_size")
+        if lot_size is None:
+            try:
+                lot_size = st.session_state.config.get('lot_size', 0.01)
+            except Exception:
+                lot_size = 0.01
+        
+        entry_time = _parse_datetime(pos.get("entry_time")) or datetime.now()
+        positions.append({
+            **pos,
+            "entry_time": entry_time,
+            "margin": pos.get("margin", 0.0),
+            "lot_size": float(lot_size),
+            "position_size": pos.get("position_size", 0.0)
+        })
+    return positions
+
+
 def _default_daily_stats():
     return {
         'total_trades': 0,
@@ -1651,9 +1677,42 @@ def main():
                     st.metric("適用レバレッジ", f"{risk_status['current_leverage']:.1f}x")
             
             # アクティブなポジション
-            if st.session_state.bot.active_positions:
+            active_positions = _get_active_positions()
+            if active_positions:
                 st.subheader("アクティブなポジション")
                 st.info("💡 **注意**: 既存のポジションのロット数は変更されません。新しいポジションは現在の設定値（ロット数）で作成されます。")
+                
+                # サーバーログ表示（デバッグ用）
+                with st.expander("🔍 自動更新ログ（デバッグ用）", expanded=False):
+                    if 'reload_logs' not in st.session_state:
+                        st.session_state.reload_logs = []
+                    
+                    # 最新20件のログを表示
+                    if st.session_state.reload_logs:
+                        for log_entry in st.session_state.reload_logs[-20:]:
+                            st.text(log_entry)
+                    else:
+                        st.info("ログがまだありません")
+                    
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        if st.button("🔄 ログを更新", key="refresh_reload_logs"):
+                            st.rerun()
+                    with col2:
+                        if st.button("🗑️ ログをクリア", key="clear_reload_logs"):
+                            st.session_state.reload_logs = []
+                            st.rerun()
+                
+                # 自動更新のためのプレースホルダーとローディング表示
+                import time
+                auto_refresh_placeholder = st.empty()
+                loading_placeholder = st.empty()
+                
+                # 最後の更新時刻を記録（毎回更新）
+                current_update_time = time.time()
+                if 'positions_last_update' not in st.session_state:
+                    st.session_state.positions_last_update = current_update_time
+                
                 positions_data = []
                 
                 # 現在価格を取得（全ポジションで共有）
@@ -1663,7 +1722,7 @@ def main():
                 except:
                     current_price = None
                 
-                for pos in st.session_state.bot.active_positions:
+                for pos in active_positions:
                     lot_size = pos.get('lot_size', 0.01)
                     entry_price = pos.get('entry_price', 0.0)
                     
@@ -1734,7 +1793,40 @@ def main():
                         "信頼度": f"{pos['confidence']:.2f}"
                     })
                 positions_df = pd.DataFrame(positions_data).astype(str)
-                st.dataframe(positions_df, use_container_width=True, hide_index=True)
+                
+                # データフレームを表示
+                with auto_refresh_placeholder.container():
+                    st.dataframe(positions_df, use_container_width=True, hide_index=True)
+                
+                # 最終更新時刻を表示
+                with loading_placeholder.container():
+                    col1, col2 = st.columns([3, 1])
+                    with col1:
+                        # 最終更新時刻を表示（時刻形式）
+                        last_update_datetime = datetime.fromtimestamp(st.session_state.positions_last_update)
+                        if last_update_datetime.tzinfo is None:
+                            last_update_str = last_update_datetime.strftime("%Y-%m-%d %H:%M:%S") + " (ローカル時間)"
+                        else:
+                            last_update_str = last_update_datetime.strftime("%Y-%m-%d %H:%M:%S %Z")
+                        st.caption(f"🔄 最終更新: {last_update_str}")
+                    with col2:
+                        # 手動更新ボタン
+                        if st.button("🔄 更新", key="manual_refresh_positions", use_container_width=True):
+                            st.session_state.positions_last_update = time.time()
+                            # ログに記録
+                            log_msg = f"[{datetime.now().strftime('%H:%M:%S')}] 🔄 手動更新実行"
+                            if 'reload_logs' not in st.session_state:
+                                st.session_state.reload_logs = []
+                            st.session_state.reload_logs.append(log_msg)
+                            if len(st.session_state.reload_logs) > 50:
+                                st.session_state.reload_logs = st.session_state.reload_logs[-50:]
+                            st.rerun()
+                
+                # 更新時刻を記録（リロードが発生していない場合のみ更新）
+                if 'last_reload_time' not in st.session_state or st.session_state.last_reload_time is None:
+                    st.session_state.positions_last_update = current_update_time
+                elif (current_update_time - st.session_state.last_reload_time) >= 3.0:
+                    st.session_state.positions_last_update = current_update_time
             else:
                 # ボット実行中の場合は、より詳細な情報を表示
                 st.subheader("アクティブなポジション")
@@ -1760,7 +1852,7 @@ def main():
                 
                 # 最大ポジション数チェック
                 max_positions = st.session_state.bot.trading_config.get('trading_logic', {}).get('max_positions', 1)
-                current_positions = len(st.session_state.bot.active_positions)
+                current_positions = len(_get_active_positions())
                 if current_positions >= max_positions:
                     reasons.append(f"📊 **最大ポジション数に達しています**: {current_positions} / {max_positions}")
                 
@@ -1822,7 +1914,7 @@ def main():
                 with st.expander("🔍 ボット状態の詳細", expanded=False):
                     st.write("**ボット実行状態:**")
                     st.write(f"- 実行中: {st.session_state.bot.is_running}")
-                    st.write(f"- アクティブポジション数: {len(st.session_state.bot.active_positions)}")
+                    st.write(f"- アクティブポジション数: {len(_get_active_positions())}")
                     
                     # リスク管理状態
                     if st.session_state.bot.risk_manager:
@@ -1856,6 +1948,36 @@ def main():
                             st.write("**最新の取引ログ:**")
                             for log in trading_logs[:10]:  # 最新10件
                                 st.text(log)
+
+            # --- 追加: 最近の取引履歴（最新20件）をダッシュボードに表示 ---
+            recent_history = _get_trade_history()
+            st.subheader("最近の取引履歴（最新20件）")
+            if recent_history:
+                # 最新20件を取得（新しい順）
+                recent_history_display = []
+                for trade in list(reversed(recent_history[-20:])):
+                    entry_time = trade['entry_time']
+                    if isinstance(entry_time, str):
+                        entry_time = _parse_datetime(entry_time) or datetime.now()
+                    exit_time = trade.get('exit_time')
+                    if isinstance(exit_time, str):
+                        exit_time = _parse_datetime(exit_time)
+                    recent_history_display.append({
+                        "ID": trade['position_id'],
+                        "資産": trade['asset'],
+                        "タイプ": trade['type'],
+                        "エントリー価格": f"${trade['entry_price']:.5f}",
+                        "決済価格": f"${trade['exit_price']:.5f}" if exit_time else "-",
+                        "価格変動": f"{trade['price_change']:.2f}%",
+                        "損益": f"${trade['profit_loss']:.2f}",
+                        "エントリー時間": entry_time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "決済時間": exit_time.strftime("%Y-%m-%d %H:%M:%S") if exit_time else "",
+                        "取引時間(分)": f"{trade.get('duration', 0):.2f}"
+                    })
+                recent_history_df = pd.DataFrame(recent_history_display).astype(str)
+                st.dataframe(recent_history_df, use_container_width=True, hide_index=True)
+            else:
+                st.info("取引履歴はまだありません。")
         else:
             st.info("ボットが開始されていません。サイドバーからボットを開始してください。")
     
@@ -2180,7 +2302,6 @@ def main():
         # データが変更された場合のみリロード（ちらつきを防ぐ）
         current_stats_hash = None
         current_balance_hash = None
-        should_reload = False
         
         if st.session_state.bot:
             stats = st.session_state.bot.daily_stats
@@ -2189,15 +2310,19 @@ def main():
             
             # アクティブポジションの詳細情報をハッシュに含める（価格や損益の変更も検知）
             positions_hash_data = []
-            if st.session_state.bot.active_positions:
-                asset = st.session_state.bot.trading_config.get('asset', '')
-                # 現在価格を取得（可能な場合）
-                try:
-                    current_price = st.session_state.bot.price_fetcher.get_current_price(asset)
-                except:
+            active_positions = _get_active_positions()
+            if active_positions:
+                # ボットが存在しない可能性もあるため安全に資産と価格を取得
+                if st.session_state.bot:
+                    asset = st.session_state.bot.trading_config.get('asset', '')
+                    try:
+                        current_price = st.session_state.bot.price_fetcher.get_current_price(asset)
+                    except Exception:
+                        current_price = None
+                else:
                     current_price = None
                 
-                for pos in st.session_state.bot.active_positions:
+                for pos in active_positions:
                     # ポジションの基本情報
                     pos_id = pos.get('id', '')
                     entry_price = round(pos.get('entry_price', 0.0), 5)
@@ -2207,7 +2332,7 @@ def main():
                     if isinstance(entry_time, str):
                         try:
                             entry_time = datetime.fromisoformat(entry_time.replace('Z', '+00:00'))
-                        except:
+                        except Exception:
                             entry_time = datetime.now()
                     
                     # 経過時間を計算（分単位、小数点以下1桁で丸める）
@@ -2226,12 +2351,13 @@ def main():
                         price_change = 0.0
                     
                     # ポジションのハッシュデータ（ID、エントリー価格、現在価格、経過時間、価格変動率）
+                    # 経過時間を整数秒で丸めて、より頻繁に更新されるようにする
                     positions_hash_data.append((
                         pos_id,
                         entry_price,
                         round(current_price, 5) if current_price is not None else 0.0,
-                        elapsed_minutes,
-                        price_change
+                        int(elapsed_minutes * 10),  # 0.1分単位で丸める（6秒ごとに変更）
+                        round(price_change, 1)  # 0.1%単位で丸める
                     ))
             
             # 統計とポジション情報を含むハッシュを計算
@@ -2241,7 +2367,7 @@ def main():
                 stats.get('losing_trades', 0),
                 stats.get('total_profit', 0),
                 stats.get('total_loss', 0),
-                len(st.session_state.bot.active_positions),
+                len(_get_active_positions()),
                 tuple(positions_hash_data),  # ポジションの詳細情報を含む
                 round(bot_balance, 2)  # 残高も含める（小数点以下2桁で丸める）
             ))
@@ -2256,17 +2382,66 @@ def main():
         balance_changed = current_balance_hash is not None and current_balance_hash != st.session_state.last_balance_hash
         data_changed = current_stats_hash != st.session_state.last_rerun_hash
         
-        # 一定時間（5秒）経過した場合もリロード（ポジションの更新を確実に反映）
+        # 一定時間（60秒）経過した場合もリロード（ポジションの更新を確実に反映）
+        # ただし、無限ループを防ぐため、最小間隔を設ける
         current_time = time.time()
         time_elapsed = current_time - st.session_state.last_auto_reload_time
-        time_based_reload = time_elapsed >= 5.0  # 5秒ごとにリロード
         
-        if data_changed or balance_changed or time_based_reload:
+        # 最小リロード間隔を60秒に設定（1分単位の更新）
+        min_reload_interval = 60.0
+        time_based_reload = time_elapsed >= min_reload_interval
+        
+        # リロード条件をチェック
+        should_reload = False
+        reload_reason = []
+        
+        # データ変更または残高変更の場合は即座にリロード（ただし、最小間隔を守る）
+        if data_changed and time_elapsed >= 5.0:  # データ変更でも5秒間隔を守る
+            should_reload = True
+            reload_reason.append("データ変更")
+        elif balance_changed and time_elapsed >= 5.0:  # 残高変更でも5秒間隔を守る
+            should_reload = True
+            reload_reason.append("残高変更")
+        # 時間ベースのリロードは、60秒間隔を守る
+        elif time_based_reload:
+            should_reload = True
+            reload_reason.append("時間ベース")
+        
+        if should_reload:
+            # リロード前に状態を保存
             st.session_state.last_rerun_hash = current_stats_hash
             if current_balance_hash is not None:
                 st.session_state.last_balance_hash = current_balance_hash
             st.session_state.last_auto_reload_time = current_time
-            st.rerun()
+            st.session_state.last_reload_time = current_time
+            # ポジション更新時刻もリセット（リロードが発生したことを記録）
+            st.session_state.positions_last_update = current_time
+            
+            # デバッグログ（サーバーログとUIログに出力）
+            log_message = f"[{datetime.now().strftime('%H:%M:%S')}] 🔄 自動リロード実行: {', '.join(reload_reason)} (経過時間: {time_elapsed:.1f}秒)"
+            logger.info(log_message)
+            
+            # UIログにも追加
+            if 'reload_logs' not in st.session_state:
+                st.session_state.reload_logs = []
+            st.session_state.reload_logs.append(log_message)
+            # ログが多すぎないように制限
+            if len(st.session_state.reload_logs) > 50:
+                st.session_state.reload_logs = st.session_state.reload_logs[-50:]
+            
+            # リロードを実行（無限ループを防ぐため、条件付き）
+            try:
+                st.rerun()
+            except Exception as e:
+                # リロードエラーを無視（既にリロード中の可能性）
+                error_message = f"[{datetime.now().strftime('%H:%M:%S')}] ⚠️ リロードエラー: {e}"
+                logger.warning(error_message)
+                if 'reload_logs' not in st.session_state:
+                    st.session_state.reload_logs = []
+                st.session_state.reload_logs.append(error_message)
+                if len(st.session_state.reload_logs) > 50:
+                    st.session_state.reload_logs = st.session_state.reload_logs[-50:]
+                pass
 
 
 # Streamlitは自動的にスクリプトを実行するため、main()を直接呼び出す
